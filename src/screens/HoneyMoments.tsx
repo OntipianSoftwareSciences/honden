@@ -61,6 +61,18 @@ export function formatAudioSize(bytes: number): string {
   return `${bytes} B`
 }
 
+function heartButtonClass(moment: HoneyMoment): string {
+  const shell = moment.heartedByMe
+    ? 'border-heart-pink bg-soft-blush'
+    : 'border-border hover:bg-soft-blush'
+  const text = moment.artist
+    ? 'gap-1 text-[16px] text-heart-pink'
+    : moment.heartedByMe
+      ? 'text-sm text-heart-pink'
+      : 'text-sm text-soft-grey'
+  return `mt-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-4 font-bold transition md:mt-4 ${shell} ${text}`
+}
+
 function ArtistAudioPlayer({ audio }: { audio: ArtistAudio }) {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -622,9 +634,12 @@ export default function HoneyMoments({
                   type="button"
                   aria-label={moment.heartedByMe ? 'Remove heart' : 'Heart this moment'}
                   onClick={() => onHeart(moment.id)}
-                  className={`mt-3 min-h-11 min-w-11 rounded-full border px-4 text-sm font-bold transition md:mt-4 ${moment.heartedByMe ? 'border-heart-pink bg-soft-blush text-heart-pink' : 'border-border text-soft-grey hover:bg-soft-blush'}`}
+                  className={heartButtonClass(moment)}
                 >
-                  ♡
+                  <span aria-hidden="true">♡</span>
+                  {moment.artist && (
+                    <span className="text-[16px] font-bold text-heart-pink">{moment.likeCount ?? 0}</span>
+                  )}
                 </button>
               </article>
             ))}

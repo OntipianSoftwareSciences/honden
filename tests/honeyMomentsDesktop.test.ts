@@ -53,7 +53,7 @@ test('phone layout keeps its full-width feed, cropped preview rules, and 12px he
   const markup = render('someone-else')
   assert.match(markup, /class="touch-scroll min-h-0 flex-1 overflow-y-auto p-4 /)
   assert.match(markup, /max-h-\[60vh\][^"]*object-cover/)
-  assert.match(markup, /mt-3 min-h-11 min-w-11/)
+  assert.match(markup, /mt-3[^"]*min-h-11 min-w-11/)
 
   // Every new desktop constraint is md:-prefixed; nothing unprefixed leaks to phones.
   assert.equal((markup.match(/md:max-w-\[640px\]/g) ?? []).length, 2)

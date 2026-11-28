@@ -43,6 +43,7 @@ import {
   isArtistAudioFile,
   normalizeKoFiUrl,
 } from './net/artistShare'
+import { optimisticLikeState } from './net/momentLikes'
 import { momentDetail, momentDetailsFrom } from './net/momentPicker'
 import {
   connectRelay,
@@ -246,7 +247,16 @@ async function toChatMessage(message: WireMessage, identity: Identity | null): P
   }
 }
 
-type WireMoment = { id: string; chatId: string; sender: string; text: string; time: string }
+type WireMoment = {
+  id: string
+  chatId: string
+  sender: string
+  text: string
+  time: string
+  isArtist?: boolean
+  likeCount?: number
+  likedByMe?: boolean
+}
 
 async function toHoneyMoment(message: WireMoment, identity: Identity | null): Promise<HoneyMoment | null> {
   const sender = normalizeUsername(message.sender)
@@ -268,7 +278,8 @@ async function toHoneyMoment(message: WireMoment, identity: Identity | null): Pr
     mediaDataUrl: decoded.mediaDataUrl,
     artist: decoded.artist,
     koFiUrl: sender === ownUsername ? OWN_KO_FI_URL : await fetchKoFiUrl(sender),
-    heartedByMe: false,
+    heartedByMe: decoded.artist ? message.likedByMe === true : false,
+    likeCount: decoded.artist ? message.likeCount ?? 0 : undefined,
   }
 }
 
@@ -1006,7 +1017,9 @@ export default function App() {
           void toHoneyMoment(wire, identityRef.current).then((moment) => {
             if (!moment) return
             setMoments((current) => {
-              moment.heartedByMe = current.some((item) => item.id === moment.id && item.heartedByMe)
+              moment.heartedByMe = moment.artist
+                ? moment.heartedByMe
+                : current.some((item) => item.id === moment.id && item.heartedByMe)
               return [...current.filter((item) => item.id !== moment.id), moment].sort(
                 (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
               )
@@ -1475,7 +1488,11 @@ export default function App() {
     const response = await fetch(apiUrl('/api/moments'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ chatId: threadId, text }),
+      body: JSON.stringify({
+        chatId: threadId,
+        text,
+        isArtist: Boolean(decodeMomentPayload(payload)?.artist),
+      }),
     })
     if (!response.ok) return 'Could not post that moment. Try again.'
     const saved = (await response.json()) as WireMoment
@@ -1494,14 +1511,51 @@ export default function App() {
     setMoments((current) => current.filter((m) => m.id !== id))
   }
 
-  function heartMoment(id: string) {
+  async function heartMoment(id: string) {
+    const target = moments.find((moment) => moment.id === id)
+    if (!target) return
+
+    if (!target.artist) {
+      setHeartedMomentIds((current) => {
+        const next = new Set(current)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
+      setMoments((current) => current.map((m) => m.id === id ? { ...m, heartedByMe: !m.heartedByMe } : m))
+      return
+    }
+
+    const wasLiked = target.heartedByMe
+    const previousCount = target.likeCount ?? 0
+    const optimistic = optimisticLikeState(wasLiked, previousCount)
     setHeartedMomentIds((current) => {
       const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (optimistic.heartedByMe) next.add(id)
+      else next.delete(id)
       return next
     })
-    setMoments((current) => current.map((m) => m.id === id ? { ...m, heartedByMe: !m.heartedByMe } : m))
+    setMoments((current) => current.map((m) => m.id === id ? { ...m, ...optimistic } : m))
+
+    try {
+      const response = await fetch(apiUrl(`/api/moments/${encodeURIComponent(id)}/like`), {
+        method: 'POST',
+        headers: authHeaders(),
+      })
+      if (!response.ok) throw new Error('like request failed')
+      const saved = (await response.json()) as Pick<WireMoment, 'likeCount' | 'likedByMe'>
+      setMoments((current) => current.map((m) => m.id === id ? {
+        ...m,
+        heartedByMe: saved.likedByMe === true,
+        likeCount: saved.likeCount ?? 0,
+      } : m))
+    } catch {
+      setMoments((current) => current.map((m) => m.id === id ? {
+        ...m,
+        heartedByMe: wasLiked,
+        likeCount: previousCount,
+      } : m))
+    }
   }
 
   async function addByUsername(raw: string, allowSelf = false): Promise<boolean> {

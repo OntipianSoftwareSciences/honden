@@ -59,6 +59,8 @@ export type HoneyMoment = {
   /** Public profile Ko-fi link, used only for the external Tip button. */
   koFiUrl?: string | null
   heartedByMe: boolean
+  /** Server-backed like count, present only on Artist Honey moments. */
+  likeCount?: number
 }
 
 export type GifResult = {

@@ -38,6 +38,10 @@ type StoredMoment = {
   sender: string
   text: string
   time: string
+  isArtist?: boolean
+  likeCount?: number
+  likedByMe?: boolean
+  heartedByMe?: boolean
 }
 
 type StoredUser = {
@@ -193,6 +197,7 @@ function parseJwk(value: unknown): Record<string, unknown> | null {
 
 let messages: StoredMessage[] = []
 let moments: StoredMoment[] = []
+let momentLikes = new Map<string, Set<string>>()
 let users: StoredUser[] = []
 let pool: Pool | null = null
 let sessionSecret = ''
@@ -291,7 +296,7 @@ async function loadFromPostgres(activePool: Pool): Promise<void> {
   })
 
   const momentRows = await activePool.query(
-    `SELECT id, chat_id, sender, text, time
+    `SELECT id, chat_id, sender, text, time, is_artist
      FROM moments ORDER BY time ASC, id ASC`,
   )
   moments = momentRows.rows.map((row) => ({
@@ -300,7 +305,17 @@ async function loadFromPostgres(activePool: Pool): Promise<void> {
     sender: String(row.sender),
     text: String(row.text),
     time: String(row.time),
+    isArtist: row.is_artist === true || looksLikeArtistMoment(String(row.chat_id), String(row.text)),
   }))
+
+  const likeRows = await activePool.query('SELECT moment_id, username FROM moment_likes')
+  momentLikes = new Map<string, Set<string>>()
+  for (const row of likeRows.rows) {
+    const id = String(row.moment_id)
+    const set = momentLikes.get(id) ?? new Set<string>()
+    set.add(String(row.username))
+    momentLikes.set(id, set)
+  }
 }
 
 function queuePostgresWrite<T>(write: () => Promise<T>): Promise<T> {
@@ -352,7 +367,19 @@ async function initStorage(): Promise<void> {
           chat_id text NOT NULL,
           sender text NOT NULL,
           text text NOT NULL,
-          time text NOT NULL
+          time text NOT NULL,
+          is_artist boolean NOT NULL DEFAULT false
+        )
+      `)
+    await activePool.query(
+      'ALTER TABLE moments ADD COLUMN IF NOT EXISTS is_artist boolean NOT NULL DEFAULT false',
+    )
+    await activePool.query(`
+        CREATE TABLE IF NOT EXISTS moment_likes (
+          moment_id text NOT NULL,
+          username text NOT NULL,
+          created_at text NOT NULL,
+          PRIMARY KEY (moment_id, username)
         )
       `)
     await activePool.query(`
@@ -1154,10 +1181,19 @@ app.delete('/api/messages/:id', async (req, res) => {
   }
 })
 
-function isValidMomentPayload(value: unknown): value is { chatId: string; text: string; id?: string } {
+/** Existing global-thread Artist posts predate the is_artist column. */
+function looksLikeArtistMoment(chatId: string, text: string): boolean {
+  return chatId === globalThreadId && /"artist"\s*:/.test(text)
+}
+
+function isValidMomentPayload(value: unknown): value is { chatId: string; text: string; id?: string; isArtist?: boolean } {
   if (!value || typeof value !== 'object') return false
-  const body = value as { chatId?: unknown; text?: unknown }
-  return isValidChatId(body.chatId, globalThreadId) && isValidMomentText(body.text)
+  const body = value as { chatId?: unknown; text?: unknown; isArtist?: unknown }
+  return (
+    isValidChatId(body.chatId, globalThreadId) &&
+    isValidMomentText(body.text) &&
+    (body.isArtist === undefined || typeof body.isArtist === 'boolean')
+  )
 }
 
 function insertMoment(moment: StoredMoment): Promise<boolean> {
@@ -1165,10 +1201,10 @@ function insertMoment(moment: StoredMoment): Promise<boolean> {
   if (!activePool) throw new Error('Postgres storage is not available')
   return queuePostgresWrite(async () => {
     const result = await activePool.query(
-      `INSERT INTO moments (id, chat_id, sender, text, time)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO moments (id, chat_id, sender, text, time, is_artist)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (id) DO NOTHING`,
-      [moment.id, moment.chatId, moment.sender, moment.text, moment.time],
+      [moment.id, moment.chatId, moment.sender, moment.text, moment.time, moment.isArtist === true],
     )
     return (result.rowCount ?? 0) > 0
   })
@@ -1184,6 +1220,38 @@ function deletePersistedMoment(id: string, sender: string): Promise<boolean> {
     )
     return (result.rowCount ?? 0) > 0
   })
+}
+
+function persistMomentLike(id: string, username: string, liked: boolean): Promise<void> {
+  const activePool = pool
+  if (!activePool) throw new Error('Postgres storage is not available')
+  return queuePostgresWrite(async () => {
+    if (liked) {
+      await activePool.query(
+        `INSERT INTO moment_likes (moment_id, username, created_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (moment_id, username) DO NOTHING`,
+        [id, username, new Date().toISOString()],
+      )
+    } else {
+      await activePool.query(
+        'DELETE FROM moment_likes WHERE moment_id = $1 AND username = $2',
+        [id, username],
+      )
+    }
+  })
+}
+
+/** Like counts are sent only for Artist moments; regular hearts stay local-only. */
+function momentForViewer(moment: StoredMoment, viewer: string): StoredMoment {
+  if (!moment.isArtist) return { ...moment }
+  const likes = momentLikes.get(moment.id) ?? new Set<string>()
+  return {
+    ...moment,
+    likeCount: likes.size,
+    likedByMe: likes.has(viewer),
+    heartedByMe: likes.has(viewer),
+  }
 }
 
 app.get('/api/moments', (req, res) => {
@@ -1204,7 +1272,7 @@ app.get('/api/moments', (req, res) => {
       return canAccessConversation(moment.sender, moment.chatId, viewer)
     })
     .sort((a, b) => b.time.localeCompare(a.time) || b.id.localeCompare(a.id))
-  res.json(visible.slice(0, 100))
+  res.json(visible.slice(0, 100).map((moment) => momentForViewer(moment, viewer)))
 })
 
 app.post('/api/moments', async (req, res) => {
@@ -1213,7 +1281,7 @@ app.post('/api/moments', async (req, res) => {
     res.status(401).json({ error: errorCopy })
     return
   }
-  const body = req.body as { id?: unknown; chatId?: unknown; text?: unknown } | undefined
+  const body = req.body as { id?: unknown; chatId?: unknown; text?: unknown; isArtist?: unknown } | undefined
   if (!isValidMomentPayload(body)) {
     res.status(400).json({ error: errorCopy })
     return
@@ -1229,17 +1297,18 @@ app.post('/api/moments', async (req, res) => {
     sender: viewer,
     text: body.text.trim(),
     time: new Date().toISOString(),
+    isArtist: body.isArtist === true || looksLikeArtistMoment(body.chatId, body.text),
   }
   try {
     const inserted = await insertMoment(moment)
     if (!inserted) {
       const existing = moments.find((item) => item.id === id)
-      res.status(200).json(existing ?? moment)
+      res.status(200).json(momentForViewer(existing ?? moment, viewer))
       return
     }
     moments.push(moment)
     broadcastMoment(moment)
-    res.status(201).json(moment)
+    res.status(201).json(momentForViewer(moment, viewer))
   } catch (error) {
     console.error('[moment] persistence failed', error instanceof Error ? error.message : 'unknown')
     res.status(503).json({ error: errorCopy })
@@ -1272,6 +1341,36 @@ app.delete('/api/moments/:id', async (req, res) => {
     res.status(204).end()
   } catch (error) {
     console.error('[moment] delete failed', error instanceof Error ? error.message : 'unknown')
+    res.status(503).json({ error: errorCopy })
+  }
+})
+
+app.post('/api/moments/:id/like', async (req, res) => {
+  const viewer = tokenUser(req)
+  if (!viewer) {
+    res.status(401).json({ error: errorCopy })
+    return
+  }
+  const moment = moments.find((item) => item.id === req.params.id)
+  if (!moment || !moment.isArtist) {
+    res.status(404).json({ error: errorCopy })
+    return
+  }
+  if (moment.chatId !== globalThreadId && !canAccessConversation(moment.sender, moment.chatId, viewer)) {
+    res.status(403).json({ error: errorCopy })
+    return
+  }
+  const next = new Set(momentLikes.get(moment.id) ?? [])
+  if (next.has(viewer)) next.delete(viewer)
+  else next.add(viewer)
+  const liked = next.has(viewer)
+  try {
+    await persistMomentLike(moment.id, viewer, liked)
+    momentLikes.set(moment.id, next)
+    broadcastMoment(moment)
+    res.json(momentForViewer(moment, viewer))
+  } catch (error) {
+    console.error('[moment] like failed', error instanceof Error ? error.message : 'unknown')
     res.status(503).json({ error: errorCopy })
   }
 })
@@ -1336,9 +1435,10 @@ function broadcastDelete(message: StoredMessage): void {
 }
 
 function broadcastMoment(moment: StoredMoment): void {
-  const payload = { type: 'moment', moment }
   for (const client of clients) {
-    if (canReceiveMoment(client, moment)) sendIfOpen(client.socket, payload)
+    if (canReceiveMoment(client, moment)) {
+      sendIfOpen(client.socket, { type: 'moment', moment: momentForViewer(moment, client.user) })
+    }
   }
 }
 
