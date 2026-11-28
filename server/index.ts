@@ -971,28 +971,60 @@ app.get(['/download', '/download/'], (_req, res) => {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Download HonDen for Android</title>
     <style>
-      body { margin: 0; background: #fff7f2; color: #3b2733; font-family: system-ui, -apple-system, sans-serif; }
-      main { max-width: 960px; margin: 0 auto; padding: 56px 28px 72px; }
-      h1 { margin: 0 0 18px; color: #b23a68; font-size: 44px; line-height: 1.1; }
-      p { font-size: 22px; line-height: 1.6; }
-      .download {
-        display: flex; min-height: 88px; align-items: center; justify-content: center;
-        margin: 32px 0; padding: 16px 28px; border-radius: 18px; background: #ff6b9d;
-        color: #fff; font-size: 28px; font-weight: 800; text-align: center;
-        text-decoration: none; box-shadow: 0 10px 28px rgba(178, 58, 104, 0.24);
-        outline-offset: 5px;
+      :root { color-scheme: light; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; max-width: 100%; overflow-x: hidden; }
+      body { background: #fff7f2; color: #3b2733; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      main { width: 100%; max-width: 640px; margin: 0 auto; padding: 48px 20px 64px; }
+      .card {
+        padding: 36px 28px 32px; border: 1px solid #f2d9e3; border-radius: 28px;
+        background: #fff; text-align: center; box-shadow: 0 18px 48px rgba(120, 50, 80, 0.10);
       }
-      .download:focus-visible { outline: 6px solid #7a1f45; }
-      .note { border-radius: 16px; background: #fff; padding: 24px; font-size: 20px; }
-      .meta { color: #7a5266; font-size: 18px; }
+      .logo { display: block; width: min(180px, 55vw); height: auto; margin: 0 auto 24px; border-radius: 28px; }
+      .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+      .pledge { margin: 0 0 16px; font-size: clamp(18px, 4.4vw, 22px); font-weight: 700; line-height: 1.4; }
+      .intro { margin: 0 0 28px; font-size: 16px; line-height: 1.6; color: #6b4a5b; }
+      .download {
+        display: flex; width: 100%; max-width: 320px; min-height: 56px;
+        align-items: center; justify-content: center; margin: 0 auto;
+        padding: 14px 24px; border-radius: 18px; background: #ff6b9d;
+        color: #fff; font-size: 18px; font-weight: 800; text-align: center;
+        text-decoration: none; box-shadow: 0 10px 24px rgba(255, 107, 157, 0.32);
+      }
+      .download:hover { background: #f25b8d; }
+      .download:focus-visible { outline: 4px solid #7a1f45; outline-offset: 4px; }
+      .meta { margin: 14px auto 28px; font-size: 13px; line-height: 1.6; color: #7a5266; }
+      .steps { max-width: 480px; margin: 0 auto; padding: 20px 22px; border-radius: 20px; background: #fff7f2; text-align: left; }
+      .steps h2 { margin: 0 0 10px; color: #7a1f45; font-size: 15px; }
+      .steps ol { margin: 0; padding-left: 22px; color: #4d3542; font-size: 14px; line-height: 1.7; }
+      .reassurance { max-width: 520px; margin: 24px auto 0; color: #7a5266; font-size: 12px; line-height: 1.6; }
+      .reassurance a { color: #7a1f45; }
+      @media (max-width: 420px) {
+        main { padding: 24px 14px 40px; }
+        .card { padding: 28px 18px 24px; border-radius: 22px; }
+        .logo { width: 140px; }
+      }
     </style>
   </head>
   <body>
     <main>
-      <h1>Download HonDen for Android</h1>
-      <p class="meta">One universal ARM64 APK for Galaxy S21 and Meta Quest 2. Android 10 / API 29+.</p>
-      <a class="download" href="/downloads/honden.apk" download="honden.apk">Download HonDen for Android</a>
-      <p class="note">On Quest 2, open this page in Quest Browser, tap Download, tap the downloaded file, Allow unknown sources, tap Install, then open HonDen from Unknown Sources in your library. On Galaxy S21, open this page in Chrome, tap Download, tap the downloaded file, Allow install unknown apps, tap Install.</p>
+      <section class="card">
+        <img class="logo" src="/honden-honey.png" alt="HonDen honey pot logo" width="180" height="180">
+        <h1 class="sr-only">Download HonDen for Android</h1>
+        <p class="pledge">HonDen — secure messaging, no ads, no tracking, no selling your data.</p>
+        <p class="intro">This is the Android app (APK). It's not on the Play Store yet, so you install it directly — that's why your phone asks about unknown sources.</p>
+        <a class="download" href="/downloads/honden.apk" download="honden.apk">Download HonDen for Android</a>
+        <p class="meta">HonDen 0.1.0 · APK 14 MB · Android 10+ (minSdk 29, targetSdk 34) · ARM64 only</p>
+        <div class="steps">
+          <h2>Install in three steps</h2>
+          <ol>
+            <li>Tap Download.</li>
+            <li>Tap Install / Allow unknown sources when your phone asks.</li>
+            <li>Open HonDen and log in.</li>
+          </ol>
+        </div>
+        <p class="reassurance">Made by Scarlet / Sukar3tto — <a href="/">https://honden.onrender.com</a> — questions? DM @sukar3tto in HonDen.</p>
+      </section>
     </main>
   </body>
 </html>`)
