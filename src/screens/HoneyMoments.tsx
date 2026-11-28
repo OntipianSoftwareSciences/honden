@@ -4,13 +4,19 @@ import { logToAndroid } from '../net/androidLog'
 import {
   AUDIO_BAD_TYPE_MESSAGE,
   AUDIO_TOO_BIG_MESSAGE,
+  ARTIST_SYNTHS,
   MAX_AUDIO_BYTES,
+  MAX_PRESET_BYTES,
   normalizeKoFiUrl,
   normalizeSongUrl,
+  PRESET_BAD_TYPE_MESSAGE,
+  PRESET_TOO_BIG_MESSAGE,
+  presetExtensions,
   validateArtistAudio,
+  validateArtistPreset,
 } from '../net/artistShare'
 import { isAndroidRuntime, momentDetail, momentDetailsFrom, pickMomentFile } from '../net/momentPicker'
-import type { ArtistAudio, ArtistShare, HoneyMoment } from '../types'
+import type { ArtistAudio, ArtistShare, ArtistSynth, HoneyMoment } from '../types'
 
 type Props = {
   threadName: string
@@ -23,6 +29,7 @@ type Props = {
     scheme?: string
     artist?: ArtistShare
     audio?: { file: File; scheme?: string }
+    preset?: { file: File; scheme?: string; synth: ArtistSynth }
   }) => Promise<string | null>
   onDelete: (id: string) => Promise<void>
   onHeart: (id: string) => void
@@ -59,6 +66,10 @@ export function formatAudioSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
   return `${bytes} B`
+}
+
+function presetInputAccept(synth: ArtistSynth | ''): string {
+  return synth ? presetExtensions(synth).map((extension) => `.${extension}`).join(',') : '.vital,.fxp,.serumpreset'
 }
 
 function heartButtonClass(moment: HoneyMoment): string {
@@ -161,8 +172,12 @@ export default function HoneyMoments({
   const [presetName, setPresetName] = useState('')
   const [audioFile, setAudioFile] = useState<File | null>(null)
   const [audioScheme, setAudioScheme] = useState('unknown')
+  const [synth, setSynth] = useState<ArtistSynth | ''>('')
+  const [presetFile, setPresetFile] = useState<File | null>(null)
+  const [presetScheme, setPresetScheme] = useState('unknown')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const audioInputRef = useRef<HTMLInputElement | null>(null)
+  const presetInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!file) {
@@ -286,6 +301,52 @@ export default function HoneyMoments({
     }
   }
 
+  function pickPresetFile(next: File | null, sourceScheme = 'unknown') {
+    setError('')
+    if (!next) {
+      setPresetFile(null)
+      setPresetScheme('unknown')
+      return
+    }
+    const invalid = validateArtistPreset({ synth, name: next.name, size: next.size })
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setPresetFile(next)
+    setPresetScheme(sourceScheme)
+    setSongUrl('')
+    setAudioFile(null)
+  }
+
+  async function choosePreset() {
+    setError('')
+    if (!synth) {
+      setError('Pick Vital, Serum 1, or Serum 2 first.')
+      return
+    }
+    if (!isAndroidRuntime()) {
+      presetInputRef.current?.click()
+      return
+    }
+    try {
+      // Same native ContentResolver picker that fixed gallery reads, now in preset mode.
+      const picked = await pickMomentFile('preset')
+      if (!picked) return
+      pickPresetFile(picked.file, picked.scheme)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      const sizeMatch = detail.match(/size=(\d+)/)
+      if (/larger than 5 MB/i.test(detail) || (sizeMatch && Number(sizeMatch[1]) > MAX_PRESET_BYTES)) {
+        setError(PRESET_TOO_BIG_MESSAGE)
+      } else if (/unsupported file type|doesn't match|choose a vital|choose an \.fxp/i.test(detail)) {
+        setError(PRESET_BAD_TYPE_MESSAGE)
+      } else {
+        setError(`Could not read that file (${detail}). Try a different one.`)
+      }
+    }
+  }
+
   async function submit() {
     const text = description.trim()
     if (text.length > MAX_DESC) {
@@ -298,11 +359,12 @@ export default function HoneyMoments({
     if (mode === 'artist') {
       const song = shareKind === 'song' ? normalizeSongUrl(songUrl) : null
       const preset = shareKind === 'preset' ? presetName.trim() : ''
-      const hasAudio = Boolean(audioFile)
-      const choices = (song ? 1 : 0) + (preset ? 1 : 0) + (hasAudio ? 1 : 0)
+      const presetReady = Boolean(preset && synth && presetFile)
+      const hasAudio = shareKind === 'audio' && Boolean(audioFile)
+      const choices = (song ? 1 : 0) + (presetReady ? 1 : 0) + (hasAudio ? 1 : 0)
       if (!artistName.trim() || !title.trim() || choices !== 1) {
         setBusy(false)
-        setError('Add an artist name, a title, and one song link, preset name, or audio file.')
+        setError('Add an artist name, a title, and one song link, preset name + synth + file, or audio file.')
         return
       }
       const artist: ArtistShare = {
@@ -314,7 +376,8 @@ export default function HoneyMoments({
       const postError = await onCreate({
         description: text,
         artist,
-        audio: audioFile ? { file: audioFile, scheme: audioScheme } : undefined,
+        audio: hasAudio && audioFile ? { file: audioFile, scheme: audioScheme } : undefined,
+        preset: presetReady && synth && presetFile ? { file: presetFile, scheme: presetScheme, synth } : undefined,
       })
       setBusy(false)
       if (postError) {
@@ -326,6 +389,9 @@ export default function HoneyMoments({
       setTitle('')
       setSongUrl('')
       setPresetName('')
+      setSynth('')
+      setPresetFile(null)
+      setPresetScheme('unknown')
       setAudioFile(null)
       setAudioScheme('unknown')
       setShareKind('song')
@@ -469,7 +535,7 @@ export default function HoneyMoments({
                       onClick={() => setShareKind('preset')}
                       className={`min-h-11 rounded-xl px-4 text-sm font-bold transition ${shareKind === 'preset' ? 'bg-warm-amber text-warm-charcoal' : 'border border-border text-warm-charcoal hover:bg-soft-blush'}`}
                     >
-                      Preset name
+                      Preset file
                     </button>
                     <button
                       type="button"
@@ -500,16 +566,80 @@ export default function HoneyMoments({
                     />
                   </label>
                 ) : shareKind === 'preset' ? (
-                  <label className="block">
-                    <span className="mb-1 block text-sm font-semibold text-warm-charcoal">Preset name</span>
+                  <div className="space-y-3">
+                    <label className="block">
+                      <span className="mb-1 block text-sm font-semibold text-warm-charcoal">Preset name</span>
+                      <input
+                        value={presetName}
+                        onChange={(e) => { setPresetName(e.target.value); if (e.target.value) setAudioFile(null) }}
+                        maxLength={120}
+                        placeholder="e.g. Honey Drums"
+                        className="w-full rounded-xl border border-border bg-warm-cream px-3 py-2 text-base text-warm-charcoal outline-none focus:border-heart-pink"
+                      />
+                    </label>
+                    <div>
+                      <span className="mb-2 block text-sm font-semibold text-warm-charcoal">Synth</span>
+                      <div className="flex flex-wrap gap-2" role="group" aria-label="Preset synth">
+                        {ARTIST_SYNTHS.map((option) => (
+                          <button
+                            key={option}
+                            type="button"
+                            aria-pressed={synth === option}
+                            onClick={() => {
+                              setSynth(option)
+                              setPresetFile(null)
+                              setPresetScheme('unknown')
+                              setError('')
+                            }}
+                            className={`min-h-11 rounded-xl px-4 text-sm font-bold transition ${synth === option ? 'bg-heart-pink text-white' : 'border border-border text-warm-charcoal hover:bg-soft-blush'}`}
+                          >
+                            {option}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <input
-                      value={presetName}
-                      onChange={(e) => { setPresetName(e.target.value); if (e.target.value) setAudioFile(null) }}
-                      maxLength={120}
-                      placeholder="e.g. Honey Drums"
-                      className="w-full rounded-xl border border-border bg-warm-cream px-3 py-2 text-base text-warm-charcoal outline-none focus:border-heart-pink"
+                      ref={presetInputRef}
+                      type="file"
+                      accept={presetInputAccept(synth)}
+                      className="hidden"
+                      onChange={(e) => pickPresetFile(e.target.files?.[0] ?? null, 'web')}
                     />
-                  </label>
+                    <div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={!synth}
+                          onClick={() => void choosePreset()}
+                          className="min-h-11 rounded-xl border border-border px-4 text-sm font-bold text-warm-charcoal hover:bg-soft-blush disabled:opacity-60"
+                        >
+                          Choose preset file
+                        </button>
+                        {presetFile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPresetFile(null)
+                              setPresetScheme('unknown')
+                              if (presetInputRef.current) presetInputRef.current.value = ''
+                            }}
+                            className="min-h-11 rounded-xl border border-border px-4 text-sm font-bold text-soft-grey hover:bg-soft-blush"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      {presetFile ? (
+                        <p className="mt-2 truncate text-sm text-warm-charcoal">
+                          {presetFile.name} · {synth} · {formatAudioSize(presetFile.size)}
+                        </p>
+                      ) : (
+                        <p className="mt-2 text-[12px] text-soft-grey">
+                          Pick a synth first, then choose a .vital, .fxp, or .SerumPreset file up to 5 MB.
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div>
                     <div className="flex flex-wrap gap-2">
@@ -607,6 +737,22 @@ export default function HoneyMoments({
                       >
                         {moment.artist.songUrl}
                       </a>
+                    ) : moment.artist.preset ? (
+                      <div className="mt-2 rounded-xl border border-border bg-white p-3">
+                        <p className="truncate text-sm font-bold text-warm-charcoal">{moment.artist.presetName}</p>
+                        <p className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-soft-grey">
+                          <span className="rounded-full bg-soft-blush px-2 py-1 font-bold text-pink-ink">{moment.artist.preset.synth}</span>
+                          <span className="truncate">{moment.artist.preset.name}</span>
+                          <span>{formatAudioSize(moment.artist.preset.size)}</span>
+                        </p>
+                        <a
+                          href={moment.artist.preset.dataUrl}
+                          download={moment.artist.preset.name}
+                          className="mt-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl bg-heart-pink px-4 text-sm font-bold text-white transition hover:bg-deep-rose"
+                        >
+                          Download
+                        </a>
+                      </div>
                     ) : moment.artist.audio ? (
                       <ArtistAudioPlayer audio={moment.artist.audio} />
                     ) : (

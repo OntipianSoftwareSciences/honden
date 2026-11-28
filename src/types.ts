@@ -39,12 +39,22 @@ export type ArtistAudio = {
   dataUrl: string
 }
 
+export type ArtistSynth = 'Vital' | 'Serum 1' | 'Serum 2'
+
+export type ArtistPreset = {
+  synth: ArtistSynth
+  name: string
+  size: number
+  dataUrl: string
+}
+
 export type ArtistShare = {
   artistName: string
   title: string
   songUrl?: string
   presetName?: string
   audio?: ArtistAudio
+  preset?: ArtistPreset
 }
 
 export type HoneyMoment = {

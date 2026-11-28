@@ -42,6 +42,7 @@ import {
   encodeMomentPayload,
   isArtistAudioFile,
   normalizeKoFiUrl,
+  validateArtistPreset,
 } from './net/artistShare'
 import { optimisticLikeState } from './net/momentLikes'
 import { momentDetail, momentDetailsFrom } from './net/momentPicker'
@@ -110,6 +111,8 @@ import { playNewMessage } from './sounds'
 import type {
   AccountUser,
   ArtistAudio,
+  ArtistPreset,
+  ArtistSynth,
   ChatMessage,
   ConnectionDetail,
   ConnectionStatus,
@@ -1404,6 +1407,7 @@ export default function App() {
     scheme?: string
     artist?: { artistName: string; title: string; songUrl?: string; presetName?: string }
     audio?: { file: File; scheme?: string }
+    preset?: { file: File; scheme?: string; synth: ArtistSynth }
   }): Promise<string | null> {
     const threadId = activeThreadId || globalThreadId
     const description = input.description.trim().slice(0, 200)
@@ -1416,6 +1420,7 @@ export default function App() {
         songUrl?: string
         presetName?: string
         audio?: ArtistAudio
+        preset?: ArtistPreset
       } = { ...input.artist }
       if (input.audio) {
         const audioFile = input.audio.file
@@ -1440,8 +1445,30 @@ export default function App() {
           return `Could not read that audio file (${reason}). Try a different one.`
         }
       }
+      if (input.preset) {
+        const presetFile = input.preset.file
+        const invalid = validateArtistPreset({
+          synth: input.preset.synth,
+          name: presetFile.name,
+          size: presetFile.size,
+        })
+        if (invalid) return invalid
+        const info = momentDetailsFrom(presetFile, input.preset.scheme)
+        try {
+          artist.preset = {
+            synth: input.preset.synth,
+            name: presetFile.name,
+            size: presetFile.size,
+            dataUrl: await readFileAsDataUrl(presetFile),
+          }
+        } catch (error) {
+          const reason = momentDetail(info, error)
+          logToAndroid(`HonDen artist preset read failed: ${reason}`)
+          return `Could not read that preset file (${reason}). Try a different one.`
+        }
+      }
       payload = encodeMomentPayload({ description, artist })
-      if (!payload) return 'Add an artist name, a title, and one song link, preset name, or audio file.'
+      if (!payload) return 'Add an artist name, a title, and one song link, preset, or audio file.'
     } else {
       const file = input.file
       if (!file) return 'Add one image or one video to post a moment.'

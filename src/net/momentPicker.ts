@@ -27,7 +27,7 @@ export type PickedMomentFile = {
   size: number
 }
 
-export type MomentPickerKind = 'media' | 'audio'
+export type MomentPickerKind = 'media' | 'audio' | 'preset'
 
 /** Tauri Android WebViews expose Android in the UA; desktop Tauri does not. */
 export function isAndroidRuntime(): boolean {
