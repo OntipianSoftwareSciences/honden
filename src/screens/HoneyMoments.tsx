@@ -421,7 +421,7 @@ export default function HoneyMoments({
   }
 
   return (
-    <main className="screen-fade flex h-[100dvh] w-full flex-col bg-warm-cream">
+    <main className="screen-fade app-safe-bottom flex h-[100dvh] w-full flex-col bg-warm-cream">
       <header className="flex shrink-0 items-center gap-3 border-b border-border bg-white px-4 py-3">
         <button
           type="button"

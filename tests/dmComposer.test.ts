@@ -31,7 +31,7 @@ const inputWidth =
 test('360px DM: Send, emoji, and Honey buttons stay visible with right-edge space', () => {
   assert.match(
     app,
-    /className="dm-composer flex w-full min-w-0 box-border items-end gap-\[6px\] overflow-hidden px-\[8px\]"/,
+    /className="dm-composer flex w-full min-w-0 box-border items-center gap-\[6px\] overflow-hidden px-\[8px\]"/,
   )
   assert.match(app, /className="h-\[36px\] w-\[36px\] shrink-0 rounded-2xl border border-border bg-white text-base/)
   assert.match(app, /className="h-\[48px\] w-\[48px\] shrink-0 rounded-2xl bg-heart-pink text-base font-semibold text-white/)

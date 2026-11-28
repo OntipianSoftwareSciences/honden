@@ -149,14 +149,13 @@
     background: rgba(242, 169, 59, 0.14);
     color: #d98b18;
     line-height: 1;
-    box-shadow: 0 0 0 1px rgba(242, 169, 59, 0.35),
-      0 0 14px 2px rgba(242, 169, 59, 0.32);
-    animation: honey-glow 2s ease-in-out infinite;
     transform-origin: center;
   }
 
   .honey-activation--new {
-    animation-name: honey-glow-new;
+    box-shadow: 0 0 0 1px rgba(242, 169, 59, 0.55),
+      0 0 20px 6px rgba(242, 169, 59, 0.55);
+    animation: honey-glow-new 2s ease-in-out infinite;
   }
 
   .honey-activation__dot {
@@ -581,5 +580,10 @@ html[data-theme='queen-bee'] .call-avatar {
 html[data-theme='queen-bee'] .call-connected-pill {
   color: var(--warm-amber) !important;
   box-shadow: 0 0 0 1px rgba(247, 183, 51, 0.5), 0 0 14px rgba(247, 183, 51, 0.24);
+}
+
+/* Keep full-screen views above Android's 3-button and gesture nav bars. */
+.app-safe-bottom {
+  height: calc(100dvh - env(safe-area-inset-bottom, 0px));
 }
 

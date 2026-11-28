@@ -170,7 +170,7 @@ export default function Settings({
   }
 
   return (
-    <main className="screen-fade h-[100dvh] w-full bg-warm-cream p-4">
+    <main className="screen-fade app-safe-bottom h-[100dvh] w-full bg-warm-cream p-4">
       <div className="mx-auto grid h-full w-full max-w-2xl grid-rows-[auto_minmax(0,1fr)] rounded-3xl border border-border bg-white shadow-soft">
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-6 py-4">
           <span className="flex h-8 w-8 items-center justify-center rounded-2xl bg-soft-blush text-heart-pink">

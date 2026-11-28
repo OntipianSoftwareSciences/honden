@@ -1894,7 +1894,7 @@ export default function App() {
 
     screenView = (
       <div
-        className="chat-layout h-[100dvh] w-full bg-warm-cream text-warm-charcoal"
+        className="chat-layout app-safe-bottom h-[100dvh] w-full bg-warm-cream text-warm-charcoal"
         data-columns={layout.columns}
         data-details={detailsOpen ? 'open' : 'closed'}
         data-mobile-view="chat"
@@ -2167,7 +2167,7 @@ export default function App() {
                 ))}
               </div>
             )}
-            <div className="dm-composer flex w-full min-w-0 box-border items-end gap-[6px] overflow-hidden px-[8px]">
+            <div className="dm-composer flex w-full min-w-0 box-border items-center gap-[6px] overflow-hidden px-[8px]">
               <input
                 ref={composerRef}
                 type="text"
@@ -2295,7 +2295,7 @@ export default function App() {
     )
   } else if (screen === 'chats') {
     screenView = (
-      <div className="h-[100dvh] min-h-0 w-full bg-warm-cream md:flex">
+      <div className="app-safe-bottom h-[100dvh] min-h-0 w-full bg-warm-cream md:flex">
         <aside className="hidden w-[280px] shrink-0 flex-col items-center gap-3 border-r border-border bg-white py-4 md:flex lg:w-[300px]">
           <UserChip
             user={user}
