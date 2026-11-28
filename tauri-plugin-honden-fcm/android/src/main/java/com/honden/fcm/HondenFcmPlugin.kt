@@ -211,7 +211,7 @@ class HondenFcmPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun readBytes(uri: Uri, maxBytes: Long): ByteArray {
+    private fun readBytes(uri: Uri, maxBytes: Int): ByteArray {
         val stream = activity.contentResolver.openInputStream(uri)
             ?: throw IOException("ContentResolver returned no input stream")
         stream.use { input ->
