@@ -366,7 +366,7 @@ export default function HoneyMoments({
         </button>
       </header>
 
-      <section className="touch-scroll min-h-0 flex-1 overflow-y-auto p-4">
+      <section className="touch-scroll min-h-0 flex-1 overflow-y-auto p-4 md:mx-auto md:w-full md:max-w-[640px]">
         {creating && (
           <div className="mb-4 rounded-3xl border border-border bg-white p-4 shadow-soft">
             <p className="mb-3 text-sm font-bold text-pink-ink">New Moment</p>
@@ -562,7 +562,7 @@ export default function HoneyMoments({
         ) : (
           <div className="space-y-4">
             {ordered.map((moment) => (
-              <article key={moment.id} className="rounded-3xl border border-border bg-white p-4 shadow-soft">
+              <article key={moment.id} className="rounded-3xl border border-border bg-white p-4 shadow-soft md:max-w-[640px] md:pb-5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-pink-ink">@{moment.sender}</p>
@@ -602,9 +602,9 @@ export default function HoneyMoments({
                     )}
                   </div>
                 ) : moment.mediaKind === 'image' && moment.mediaDataUrl ? (
-                  <img src={moment.mediaDataUrl} alt={moment.description || 'Honey moment'} className="max-h-[60vh] w-full rounded-2xl object-cover" />
+                  <img src={moment.mediaDataUrl} alt={moment.description || 'Honey moment'} className="max-h-[60vh] w-full rounded-2xl object-cover md:max-h-[480px] md:object-contain" />
                 ) : moment.mediaKind === 'video' && moment.mediaDataUrl ? (
-                  <video src={moment.mediaDataUrl} controls className="max-h-[60vh] w-full rounded-2xl bg-black" />
+                  <video src={moment.mediaDataUrl} controls className="max-h-[60vh] w-full rounded-2xl bg-black md:max-h-[480px] md:object-contain" />
                 ) : null}
                 {moment.description && <p className="mt-3 whitespace-pre-wrap text-sm text-warm-charcoal">{moment.description}</p>}
                 {moment.artist && normalizeKoFiUrl(moment.koFiUrl) && (
@@ -622,7 +622,7 @@ export default function HoneyMoments({
                   type="button"
                   aria-label={moment.heartedByMe ? 'Remove heart' : 'Heart this moment'}
                   onClick={() => onHeart(moment.id)}
-                  className={`mt-3 min-h-11 min-w-11 rounded-full border px-4 text-sm font-bold transition ${moment.heartedByMe ? 'border-heart-pink bg-soft-blush text-heart-pink' : 'border-border text-soft-grey hover:bg-soft-blush'}`}
+                  className={`mt-3 min-h-11 min-w-11 rounded-full border px-4 text-sm font-bold transition md:mt-4 ${moment.heartedByMe ? 'border-heart-pink bg-soft-blush text-heart-pink' : 'border-border text-soft-grey hover:bg-soft-blush'}`}
                 >
                   ♡
                 </button>
