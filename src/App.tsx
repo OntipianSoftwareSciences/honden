@@ -2167,7 +2167,7 @@ export default function App() {
                 ))}
               </div>
             )}
-            <div className="flex items-end gap-2">
+            <div className="dm-composer flex w-full min-w-0 box-border items-end gap-[6px] overflow-hidden px-[8px]">
               <input
                 ref={composerRef}
                 type="text"
@@ -2186,7 +2186,7 @@ export default function App() {
                   }
                 }}
                 placeholder="Message…"
-                className="touch-auto min-h-12 flex-1 rounded-2xl border border-border bg-white px-3 py-2 text-base text-warm-charcoal outline-none placeholder:text-soft-grey focus:border-heart-pink"
+                className="touch-auto min-h-[48px] min-w-0 flex-[1_1_auto] rounded-2xl border border-border bg-white px-3 py-2 text-base text-warm-charcoal outline-none placeholder:text-soft-grey focus:border-heart-pink"
               />
               <button
                 type="button"
@@ -2203,14 +2203,14 @@ export default function App() {
                 type="button"
                 onClick={() => setPickerOpen((open) => !open)}
                 aria-label="Open emoji and GIF picker"
-                className="h-12 w-12 rounded-2xl border border-border bg-white text-lg transition hover:bg-warm-cream"
+                className="h-[36px] w-[36px] shrink-0 rounded-2xl border border-border bg-white text-base transition hover:bg-warm-cream"
               >
                 ☺
               </button>
               <button
                 type="button"
                 onClick={() => submitDraft(threadId)}
-                className="h-12 rounded-2xl bg-heart-pink px-5 text-base font-semibold text-white transition hover:bg-deep-rose"
+                className="h-[48px] w-[48px] shrink-0 rounded-2xl bg-heart-pink text-base font-semibold text-white transition hover:bg-deep-rose"
               >
                 Send
               </button>

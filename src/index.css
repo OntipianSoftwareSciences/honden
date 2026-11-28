@@ -170,6 +170,15 @@
     box-shadow: 0 0 0 2px var(--white);
   }
 
+  /* DM composer: fixed px size so the honey button never pushes Send off screen. */
+  .dm-composer .honey-activation {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    border-radius: 12px;
+    font-size: 20px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .cute-loader,
     .cute-loader__arc,
