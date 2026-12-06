@@ -56,6 +56,8 @@ function render(moments: HoneyMoment[], ownUsername = 'sukar3tto'): string {
       threadName: '#honey-den',
       moments,
       ownUsername,
+      creating: false,
+      onCreateChange: () => undefined,
       onBack: () => undefined,
       onCreate: async () => null,
       onDelete: async () => undefined,

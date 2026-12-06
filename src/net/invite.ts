@@ -97,7 +97,7 @@ export function currentInvite(): Invite {
 
 export function rotateInvite(): Invite {
   current = createInvite()
-  history.replaceState(null, '', inviteUrl(current))
+  history.replaceState(history.state, '', inviteUrl(current))
   return current
 }
 

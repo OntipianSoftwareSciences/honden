@@ -24,6 +24,8 @@ function render(ownUsername = 'phoebe'): string {
       threadName: '#honey-den',
       moments: [phoebeMoment()],
       ownUsername,
+      creating: false,
+      onCreateChange: () => undefined,
       onBack: () => undefined,
       onCreate: async () => null,
       onDelete: async () => undefined,

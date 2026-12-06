@@ -12,6 +12,7 @@ import {
 
 type Props = {
   snapshot: CallSnapshot
+  minimized: boolean
   onAcceptVoice: () => void
   onAcceptVideo: () => void
   onReject: () => void
@@ -34,6 +35,7 @@ function callLength(ms: number) {
 
 export default function CallScreens({
   snapshot,
+  minimized,
   onAcceptVoice,
   onAcceptVideo,
   onReject,
@@ -123,7 +125,7 @@ export default function CallScreens({
   const localHasVideo = Boolean(snapshot.localStream?.getVideoTracks().length)
   const remoteHasVideo = Boolean(snapshot.remoteStream?.getVideoTracks().length)
 
-  if (snapshot.state === 'idle') return null
+  if (minimized || snapshot.state === 'idle') return null
 
   if (snapshot.state === 'incoming') {
     const isVideo = snapshot.kind === 'video'

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-pick-moment-media"
+description = "Enables the pick_moment_media command without any pre-configured scope."
+commands.allow = ["pick_moment_media"]
+
+[[permission]]
+identifier = "deny-pick-moment-media"
+description = "Denies the pick_moment_media command without any pre-configured scope."
+commands.deny = ["pick_moment_media"]
