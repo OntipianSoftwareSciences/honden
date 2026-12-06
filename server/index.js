@@ -10,6 +10,52 @@ import { WebSocket, WebSocketServer } from 'ws';
 import * as webPush from 'web-push';
 import { fcmConfigured, sendFcmCallMessage } from './fcm.js';
 import { canAccessConversation, createSecret, isAfterCursor, isOriginAllowed, isValidChatId, isValidMessageId, isValidMessageText, isValidMomentText, issueToken, verifyToken, } from './protocol.js';
+const hiveRooms = new Map();
+const HIVE_MAX = 4;
+function hivePayload(room) {
+    return {
+        callId: room.callId,
+        groupId: room.groupId,
+        creator: room.creator,
+        startedBy: room.startedBy,
+        createdAt: room.createdAt,
+        max: HIVE_MAX,
+        subject: room.subject,
+        focus: room.focus,
+        participants: [...room.participants.values()].sort((a, b) => a.joinedAt.localeCompare(b.joinedAt)),
+    };
+}
+function hiveRoomForGroup(groupId) {
+    for (const room of hiveRooms.values())
+        if (room.groupId === groupId)
+            return room;
+    return null;
+}
+function sendHiveState(room) {
+    const group = groupById(room.groupId);
+    if (!group)
+        return;
+    const payload = { type: 'hive:state', room: hivePayload(room) };
+    for (const client of clients) {
+        if (client.socket.readyState !== WebSocket.OPEN)
+            continue;
+        if (isGroupMember(group, client.user))
+            sendIfOpen(client.socket, payload);
+    }
+}
+function endHiveRoom(room, reason = 'ended') {
+    const group = groupById(room.groupId);
+    hiveRooms.delete(room.callId);
+    if (!group)
+        return;
+    const payload = { type: 'hive:ended', groupId: room.groupId, callId: room.callId, reason };
+    for (const client of clients) {
+        if (client.socket.readyState !== WebSocket.OPEN)
+            continue;
+        if (isGroupMember(group, client.user))
+            sendIfOpen(client.socket, payload);
+    }
+}
 const here = dirname(fileURLToPath(import.meta.url));
 const legacyDataDir = join(here, 'data');
 const apkReleaseUrl = 'https://github.com/OntipianSoftwareSciences/honden/releases/download/apk-latest/honden.apk';
@@ -21,8 +67,62 @@ const recoveryError = "That recovery code doesn't match. Check it and try again.
 const rateLimitError = 'Too many tries. Wait a minute and try again.';
 const recoveryNotice = 'Your recovery code is still the same. Keep it safe.';
 const globalThreadId = '#honey-den';
+const scienceThreadId = '#science-den';
+const isGlobalThread = (id) => id === globalThreadId || id === scienceThreadId;
+const globalThreadIds = [globalThreadId, scienceThreadId];
 const globalError = 'Please keep #honey-den kind and link-free.';
 const globalRateLimit = new Map();
+function isGroupThread(id) {
+    return /^group_[a-z0-9_-]{6,64}$/.test(id);
+}
+function cleanGroupName(value) {
+    if (typeof value !== 'string')
+        return null;
+    const name = value.trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 30)
+        return null;
+    if (!/^[A-Za-z0-9][A-Za-z0-9 -]*[A-Za-z0-9]$/.test(name) && !/^[A-Za-z0-9]{2}$/.test(name))
+        return null;
+    if (/https?:\/\/|www\.|t\.me\/|discord\.gg\/|bit\.ly\/|tinyurl\.com\//i.test(name))
+        return null;
+    return name;
+}
+function hasSharedChat(a, b) {
+    return messages.some((message) => !isGlobalThread(message.chatId) && !isGroupThread(message.chatId) && canAccessConversation(message.sender, message.recipient, a) && canAccessConversation(message.sender, message.recipient, b));
+}
+function groupById(id) {
+    return groups.find((group) => group.id === id) ?? null;
+}
+function isGroupMember(group, username) {
+    return group.members.includes(username);
+}
+function persistGroup(group) {
+    const activePool = pool;
+    if (!activePool)
+        throw new Error('Postgres storage is not available');
+    return queuePostgresWrite(async () => {
+        await activePool.query(`INSERT INTO groups (id, name, creator, members, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5)
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, creator = EXCLUDED.creator, members = EXCLUDED.members, created_at = EXCLUDED.created_at`, [group.id, group.name, group.creator, JSON.stringify(group.members), group.createdAt]);
+    });
+}
+function deletePersistedGroup(id) {
+    const activePool = pool;
+    if (!activePool)
+        throw new Error('Postgres storage is not available');
+    return queuePostgresWrite(async () => {
+        await activePool.query('DELETE FROM groups WHERE id = $1', [id]);
+    });
+}
+function groupPayload(group) {
+    return {
+        id: group.id,
+        name: group.name,
+        creator: group.creator,
+        members: group.members,
+        createdAt: group.createdAt,
+    };
+}
 const vapidPublicKey = process.env.VAPID_PUBLIC_KEY;
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY;
 let vapidConfigured = false;
@@ -149,6 +249,7 @@ let messages = [];
 let moments = [];
 let momentLikes = new Map();
 let users = [];
+let groups = [];
 let pool = null;
 let sessionSecret = '';
 const storageSource = 'Postgres';
@@ -250,6 +351,22 @@ async function loadFromPostgres(activePool) {
         set.add(String(row.username));
         momentLikes.set(id, set);
     }
+    const groupRows = await activePool.query('SELECT id, name, creator, members, created_at FROM groups ORDER BY created_at ASC, id ASC');
+    groups = groupRows.rows.map((row) => {
+        const rawMembers = row.members;
+        const members = Array.isArray(rawMembers)
+            ? rawMembers.filter((v) => typeof v === 'string').map((v) => cleanUsername(v)).filter((v) => Boolean(v))
+            : [];
+        const creator = cleanUsername(row.creator) ?? String(row.creator);
+        const uniq = Array.from(new Set([creator, ...members]));
+        return {
+            id: String(row.id),
+            name: cleanGroupName(row.name) ?? String(row.name),
+            creator,
+            members: uniq,
+            createdAt: String(row.created_at),
+        };
+    }).filter((g) => isGroupThread(g.id) && g.name.length >= 2);
 }
 function queuePostgresWrite(write) {
     const next = writeQueue.then(write, write);
@@ -322,6 +439,15 @@ async function initStorage() {
           device_id text,
           subscription jsonb NOT NULL,
           call_notifications boolean NOT NULL DEFAULT true
+        )
+      `);
+        await activePool.query(`
+        CREATE TABLE IF NOT EXISTS groups (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          creator text NOT NULL,
+          members jsonb NOT NULL,
+          created_at text NOT NULL
         )
       `);
         await activePool.query('ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS message_notifications boolean NOT NULL DEFAULT false');
@@ -919,12 +1045,265 @@ app.get('/api/chats', (req, res) => {
         if (!canAccessConversation(message.sender, message.recipient, viewer))
             continue;
         const peer = message.sender === viewer ? message.recipient : message.sender;
-        if (!peer || peer === viewer || peer === globalThreadId)
+        if (!peer || peer === viewer || isGlobalThread(peer) || isGroupThread(peer))
             continue;
         const time = Date.parse(message.time);
         peers.set(peer, Math.max(peers.get(peer) ?? 0, Number.isFinite(time) ? time : 0));
     }
     res.json([...peers].map(([username, createdAt]) => ({ username, createdAt })));
+});
+app.get('/api/groups', (req, res) => {
+    const viewer = tokenUser(req);
+    if (!viewer) {
+        res.status(401).json({ error: errorCopy });
+        return;
+    }
+    const mine = groups
+        .filter((group) => isGroupMember(group, viewer))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
+        .map(groupPayload);
+    res.json(mine);
+});
+app.post('/api/groups', async (req, res) => {
+    const viewer = tokenUser(req);
+    if (!viewer) {
+        res.status(401).json({ error: errorCopy });
+        return;
+    }
+    const body = req.body;
+    const name = cleanGroupName(body?.name);
+    const rawMembers = Array.isArray(body?.members) ? body.members : null;
+    if (!name || !rawMembers) {
+        res.status(400).json({ error: errorCopy });
+        return;
+    }
+    const members = Array.from(new Set(rawMembers.map((v) => cleanUsername(v)).filter((v) => Boolean(v))))
+        .filter((m) => m !== viewer);
+    // v1: creator adds at least 1 other member, and only people they already chat with.
+    if (members.length < 1) {
+        res.status(400).json({ error: 'Pick at least one person to add to your group.' });
+        return;
+    }
+    const invalid = members.find((m) => !users.some((u) => u.username === m) || !hasSharedChat(viewer, m));
+    if (invalid) {
+        res.status(403).json({ error: 'You can only add people you already chat with.' });
+        return;
+    }
+    const id = `group_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const group = {
+        id,
+        name,
+        creator: viewer,
+        members: Array.from(new Set([viewer, ...members])),
+        createdAt: new Date().toISOString(),
+    };
+    groups.push(group);
+    await persistGroup(group);
+    res.status(201).json(groupPayload(group));
+});
+app.post('/api/groups/:id/join', async (req, res) => {
+    const viewer = tokenUser(req);
+    if (!viewer) {
+        res.status(401).json({ error: errorCopy });
+        return;
+    }
+    const group = groupById(String(req.params.id ?? ''));
+    if (!group || !isGroupMember(group, viewer)) {
+        // do not reveal existence to non-members
+        res.status(404).json({ error: errorCopy });
+        return;
+    }
+    if (group.creator !== viewer) {
+        res.status(403).json({ error: errorCopy });
+        return;
+    }
+    const username = cleanUsername(req.body?.username);
+    if (!username || !users.some((u) => u.username === username)) {
+        res.status(400).json({ error: errorCopy });
+        return;
+    }
+    if (!hasSharedChat(viewer, username)) {
+        res.status(403).json({ error: 'You can only add people you already chat with.' });
+        return;
+    }
+    if (!group.members.includes(username))
+        group.members.push(username);
+    await persistGroup(group);
+    res.json(groupPayload(group));
+});
+app.post('/api/groups/:id/leave', async (req, res) => {
+    const viewer = tokenUser(req);
+    if (!viewer) {
+        res.status(401).json({ error: errorCopy });
+        return;
+    }
+    const group = groupById(String(req.params.id ?? ''));
+    if (!group || !isGroupMember(group, viewer)) {
+        res.status(404).json({ error: errorCopy });
+        return;
+    }
+    group.members = group.members.filter((m) => m !== viewer);
+    if (group.members.length === 0) {
+        groups = groups.filter((g) => g.id !== group.id);
+        await deletePersistedGroup(group.id);
+        res.json({ ok: true, deleted: true });
+        return;
+    }
+    if (group.creator === viewer)
+        group.creator = group.members[0];
+    await persistGroup(group);
+    res.json({ ok: true });
+});
+function requireGroupMember(req, res) {
+    const viewer = tokenUser(req);
+    if (!viewer) {
+        res.status(401).json({ error: errorCopy });
+        return null;
+    }
+    const group = groupById(String(req.params.id ?? ''));
+    if (!group || !isGroupMember(group, viewer)) {
+        res.status(404).json({ error: errorCopy });
+        return null;
+    }
+    return { viewer, group };
+}
+app.get('/api/hive/:id', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    res.json({ room: room ? hivePayload(room) : null });
+});
+app.post('/api/hive/:id/start', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const existing = hiveRoomForGroup(ctx.group.id);
+    if (existing) {
+        res.json({ room: hivePayload(existing) });
+        return;
+    }
+    const room = {
+        callId: `hive_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        groupId: ctx.group.id,
+        creator: ctx.group.creator,
+        startedBy: ctx.viewer,
+        createdAt: new Date().toISOString(),
+        participants: new Map(),
+        focus: { type: 'speaker' },
+        subject: null,
+    };
+    room.participants.set(ctx.viewer, { username: ctx.viewer, role: 'listener', muted: true, video: false, handUp: false, joinedAt: new Date().toISOString() });
+    hiveRooms.set(room.callId, room);
+    sendHiveState(room);
+    res.status(201).json({ room: hivePayload(room) });
+});
+app.post('/api/hive/:id/join', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    if (!room) {
+        res.status(404).json({ error: 'No Hive Call is happening right now.' });
+        return;
+    }
+    if (room.participants.has(ctx.viewer)) {
+        res.json({ room: hivePayload(room) });
+        return;
+    }
+    if (room.participants.size >= HIVE_MAX) {
+        res.status(403).json({ error: 'This Hive Call is full (max 4 people).' });
+        return;
+    }
+    room.participants.set(ctx.viewer, { username: ctx.viewer, role: 'listener', muted: true, video: false, handUp: false, joinedAt: new Date().toISOString() });
+    sendHiveState(room);
+    res.json({ room: hivePayload(room) });
+});
+app.post('/api/hive/:id/leave', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    if (!room) {
+        res.json({ ok: true });
+        return;
+    }
+    room.participants.delete(ctx.viewer);
+    // If creator leaves, call ends for everyone — no one is left alone in a call.
+    if (ctx.viewer === room.creator || room.participants.size === 0) {
+        endHiveRoom(room, 'creator-left');
+        res.json({ ok: true, ended: true });
+        return;
+    }
+    sendHiveState(room);
+    res.json({ ok: true });
+});
+app.post('/api/hive/:id/buzz', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    if (!room) {
+        res.status(404).json({ error: 'No Hive Call is happening right now.' });
+        return;
+    }
+    const p = room.participants.get(ctx.viewer);
+    if (!p) {
+        res.status(403).json({ error: 'Join the Hive Call first.' });
+        return;
+    }
+    p.handUp = !p.handUp;
+    // Buzz in = request to speak (listener). Actual speaking/center focus comes with media slice; for now mark speaker role when buzzing in.
+    if (p.handUp) {
+        p.role = 'speaker';
+        p.muted = false;
+        room.focus = { type: 'speaker', person: ctx.viewer };
+    }
+    else {
+        p.role = 'listener';
+        p.muted = true;
+    }
+    sendHiveState(room);
+    res.json({ room: hivePayload(room) });
+});
+app.post('/api/hive/:id/pass', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    if (!room) {
+        res.status(404).json({ error: 'No Hive Call is happening right now.' });
+        return;
+    }
+    const p = room.participants.get(ctx.viewer);
+    if (!p) {
+        res.status(403).json({ error: 'Join the Hive Call first.' });
+        return;
+    }
+    p.role = 'listener';
+    p.muted = true;
+    p.handUp = false;
+    // focus next hand-up speaker or leave as speaker-focus without person
+    const next = [...room.participants.values()].find((x) => x.handUp && x.username !== ctx.viewer);
+    room.focus = next ? { type: 'speaker', person: next.username } : { type: 'speaker' };
+    sendHiveState(room);
+    res.json({ room: hivePayload(room) });
+});
+app.post('/api/hive/:id/end', (req, res) => {
+    const ctx = requireGroupMember(req, res);
+    if (!ctx)
+        return;
+    const room = hiveRoomForGroup(ctx.group.id);
+    if (!room) {
+        res.json({ ok: true });
+        return;
+    }
+    if (ctx.viewer !== room.creator) {
+        res.status(403).json({ error: 'Only the group creator can end this Hive Call for everyone.' });
+        return;
+    }
+    endHiveRoom(room, 'ended');
+    res.json({ ok: true });
 });
 app.get('/api/messages', (req, res) => {
     const viewer = tokenUser(req);
@@ -934,7 +1313,7 @@ app.get('/api/messages', (req, res) => {
     }
     const requestedChatId = req.query.chatId;
     if (typeof requestedChatId !== 'string' ||
-        (requestedChatId !== '*' && !isValidChatId(requestedChatId, globalThreadId))) {
+        (requestedChatId !== '*' && !isValidChatId(requestedChatId, globalThreadIds))) {
         res.status(400).json({ error: errorCopy });
         return;
     }
@@ -947,8 +1326,12 @@ app.get('/api/messages', (req, res) => {
         ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 200)
         : 200;
     let visible = messages.filter((message) => {
-        if (message.chatId === globalThreadId)
-            return chatId === '*' || chatId === globalThreadId;
+        if (isGlobalThread(message.chatId))
+            return chatId === '*' || chatId === message.chatId;
+        if (isGroupThread(message.chatId)) {
+            const group = groupById(message.chatId);
+            return !!group && isGroupMember(group, viewer) && (chatId === '*' || chatId === message.chatId);
+        }
         return (canAccessConversation(message.sender, message.recipient, viewer) &&
             (chatId === '*' || message.chatId === chatId));
     });
@@ -964,18 +1347,28 @@ app.post('/api/messages', async (req, res) => {
         return;
     }
     const body = req.body;
-    if (!body || !isValidChatId(body.chatId, globalThreadId) || !isValidMessageText(body.text)) {
+    if (!body || !isValidChatId(body.chatId, globalThreadIds) || !isValidMessageText(body.text)) {
         res.status(400).json({ error: errorCopy });
         return;
     }
-    if (body.chatId !== globalThreadId &&
+    if (isGroupThread(body.chatId)) {
+        const group = groupById(body.chatId);
+        if (!group || !isGroupMember(group, viewer)) {
+            res.status(403).json({ error: errorCopy });
+            return;
+        }
+    }
+    else if (!isGlobalThread(body.chatId) &&
         body.chatId !== viewer &&
         !users.some((user) => user.username === body.chatId)) {
         res.status(403).json({ error: errorCopy });
         return;
     }
-    if (body.chatId === globalThreadId) {
-        if (blockedGlobalText(body.text)) {
+    if (isGlobalThread(body.chatId)) {
+        // #honey-den stays kind and link-free. #science-den allows links/papers but stays kind.
+        const linkBlocked = body.chatId === globalThreadId && blockedGlobalText(body.text);
+        const profanityBlocked = body.chatId !== globalThreadId && /\b(f[\*u]ck|sh[i\*]t|b[i\*]tch|n[i\*]gg\w*|f[a\*]g\w*|retard\w*)\b/i.test(body.text);
+        if (linkBlocked || profanityBlocked) {
             res.status(400).json({ error: globalError });
             return;
         }
@@ -986,12 +1379,19 @@ app.post('/api/messages', async (req, res) => {
         }
         globalRateLimit.set(viewer, Date.now());
     }
+    if (isGroupThread(body.chatId)) {
+        // Groups work like #honey-den: kind and link-free, members only.
+        if (blockedGlobalText(body.text)) {
+            res.status(400).json({ error: globalError });
+            return;
+        }
+    }
     const id = body.id && isValidMessageId(body.id) ? body.id : randomUUID();
     const message = {
         id,
         chatId: body.chatId,
         sender: viewer,
-        recipient: body.chatId === globalThreadId ? null : body.chatId,
+        recipient: isGlobalThread(body.chatId) || isGroupThread(body.chatId) ? null : body.chatId,
         text: body.text.trim(),
         time: new Date().toISOString(),
     };
@@ -1052,6 +1452,7 @@ function isValidMomentPayload(value) {
     if (!value || typeof value !== 'object')
         return false;
     const body = value;
+    // Moments stay as they are: #honey-den (and DMs) only, not #science-den.
     return (isValidChatId(body.chatId, globalThreadId) &&
         isValidMomentText(body.text) &&
         (body.isArtist === undefined || typeof body.isArtist === 'boolean'));
@@ -1091,10 +1492,8 @@ function persistMomentLike(id, username, liked) {
         }
     });
 }
-/** Like counts are sent only for Artist moments; regular hearts stay local-only. */
+/** Like counts are shared for all moments so every viewer sees the same number. */
 function momentForViewer(moment, viewer) {
-    if (!moment.isArtist)
-        return { ...moment };
     const likes = momentLikes.get(moment.id) ?? new Set();
     return {
         ...moment,
@@ -1110,6 +1509,7 @@ app.get('/api/moments', (req, res) => {
         return;
     }
     const requestedChatId = req.query.chatId;
+    // Moments stay as they are: #honey-den (and DMs) only, not #science-den.
     if (typeof requestedChatId !== 'string' || !isValidChatId(requestedChatId, globalThreadId)) {
         res.status(400).json({ error: errorCopy });
         return;
@@ -1201,7 +1601,7 @@ app.post('/api/moments/:id/like', async (req, res) => {
         return;
     }
     const moment = moments.find((item) => item.id === req.params.id);
-    if (!moment || !moment.isArtist) {
+    if (!moment) {
         res.status(404).json({ error: errorCopy });
         return;
     }
@@ -1251,12 +1651,16 @@ function sendIfOpen(socket, payload) {
         socket.send(JSON.stringify(payload));
 }
 function canReceive(client, message) {
-    if (message.chatId === globalThreadId)
+    if (isGlobalThread(message.chatId))
         return true;
+    if (isGroupThread(message.chatId)) {
+        const group = groupById(message.chatId);
+        return !!group && isGroupMember(group, client.user);
+    }
     return canAccessConversation(message.sender, message.recipient, client.user);
 }
 function canReceiveMoment(client, moment) {
-    if (moment.chatId === globalThreadId)
+    if (isGlobalThread(moment.chatId))
         return true;
     return client.user === moment.sender || client.user === moment.chatId;
 }
@@ -1296,8 +1700,16 @@ function sendMessagePush(message) {
         sender: message.sender,
         senderName: message.sender,
     };
-    if (message.chatId === globalThreadId)
+    if (isGlobalThread(message.chatId))
         return sendPushToSubscribers(payload, message.sender);
+    if (isGroupThread(message.chatId)) {
+        const group = groupById(message.chatId);
+        if (!group)
+            return Promise.resolve();
+        return Promise.all(group.members
+            .filter((m) => m !== message.sender)
+            .map((m) => sendPushToRecipient(m, payload, 'message'))).then(() => undefined);
+    }
     return message.recipient
         ? sendPushToRecipient(message.recipient, payload, 'message')
         : Promise.resolve();
@@ -1407,11 +1819,24 @@ wss.on('connection', (socket, request) => {
         }
         if (frame.type === 'typing') {
             // Only IDs and the flag cross the wire — never message content.
-            if (!isValidChatId(frame.chatId, globalThreadId) || typeof frame.isTyping !== 'boolean') {
+            if (!isValidChatId(frame.chatId, globalThreadIds) || typeof frame.isTyping !== 'boolean') {
                 return;
             }
             const chatId = frame.chatId;
-            if (chatId !== globalThreadId &&
+            if (isGroupThread(chatId)) {
+                const group = groupById(chatId);
+                if (!group || !isGroupMember(group, user))
+                    return;
+                const payload = { type: 'typing', chatId, userId: user, isTyping: frame.isTyping };
+                for (const peer of clients) {
+                    if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN)
+                        continue;
+                    if (isGroupMember(group, peer.user))
+                        sendIfOpen(peer.socket, payload);
+                }
+                return;
+            }
+            if (!isGlobalThread(chatId) &&
                 chatId !== user &&
                 !users.some((entry) => entry.username === chatId)) {
                 return;
@@ -1420,8 +1845,42 @@ wss.on('connection', (socket, request) => {
             for (const peer of clients) {
                 if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN)
                     continue;
-                if (chatId === globalThreadId || peer.user === chatId)
+                if (isGlobalThread(chatId) || peer.user === chatId)
                     sendIfOpen(peer.socket, payload);
+            }
+            return;
+        }
+        // Hive Call signaling (group-member-only, no public/ring). Kept separate from 1:1 call:*.
+        if (typeof frame.type === 'string' &&
+            frame.type.startsWith('hive:') &&
+            typeof frame.groupId === 'string' &&
+            typeof frame.callId === 'string') {
+            const groupId = String(frame.groupId);
+            const room = hiveRoomForGroup(groupId);
+            if (!room || room.callId !== frame.callId)
+                return;
+            const group = groupById(groupId);
+            if (!group || !isGroupMember(group, user) || !room.participants.has(user))
+                return;
+            const to = typeof frame.to === 'string' ? frame.to.trim().replace(/^@/, '').toLowerCase() : '';
+            if (to) {
+                if (!isGroupMember(group, to) || !room.participants.has(to))
+                    return;
+                const payload = JSON.stringify({ ...frame, to, from: user, peerName: typeof frame.peerName === 'string' ? frame.peerName : user });
+                for (const peer of clients) {
+                    if (peer.user.trim().toLowerCase() === to && peer.socket.readyState === WebSocket.OPEN)
+                        peer.socket.send(payload);
+                }
+            }
+            else {
+                // Broadcast to other participants in this room only (e.g. presence/leave notice)
+                const payload = JSON.stringify({ ...frame, from: user, peerName: typeof frame.peerName === 'string' ? frame.peerName : user });
+                for (const peer of clients) {
+                    if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN)
+                        continue;
+                    if (room.participants.has(peer.user))
+                        sendIfOpen(peer.socket, payload);
+                }
             }
             return;
         }

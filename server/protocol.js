@@ -59,8 +59,12 @@ export function isAfterCursor(time, id, cursor) {
 export function isValidMessageId(id) {
     return typeof id === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(id);
 }
+export function isGroupChatId(id) {
+    return typeof id === 'string' && /^group_[a-z0-9_-]{6,64}$/.test(id);
+}
 export function isValidChatId(id, globalThreadId) {
-    return typeof id === 'string' && (id === globalThreadId || /^[a-z0-9_]{2,24}$/.test(id));
+    const globals = Array.isArray(globalThreadId) ? globalThreadId : [globalThreadId];
+    return typeof id === 'string' && (globals.includes(id) || isGroupChatId(id) || /^[a-z0-9_]{2,24}$/.test(id));
 }
 export function isValidMessageText(text) {
     return (typeof text === 'string' &&
