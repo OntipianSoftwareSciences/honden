@@ -57,6 +57,14 @@ type StoredUser = {
   recoveryLockedUntil?: number
 }
 
+type StoredGroup = {
+  id: string
+  name: string
+  creator: string
+  members: string[]
+  createdAt: string
+}
+
 const here = dirname(fileURLToPath(import.meta.url))
 const legacyDataDir = join(here, 'data')
 const apkReleaseUrl =
@@ -69,8 +77,68 @@ const recoveryError = "That recovery code doesn't match. Check it and try again.
 const rateLimitError = 'Too many tries. Wait a minute and try again.'
 const recoveryNotice = 'Your recovery code is still the same. Keep it safe.'
 const globalThreadId = '#honey-den'
+const scienceThreadId = '#science-den'
+const isGlobalThread = (id: string) => id === globalThreadId || id === scienceThreadId
+const globalThreadIds = [globalThreadId, scienceThreadId] as const
 const globalError = 'Please keep #honey-den kind and link-free.'
 const globalRateLimit = new Map<string, number>()
+
+function isGroupThread(id: string): boolean {
+  return /^group_[a-z0-9_-]{6,64}$/.test(id)
+}
+
+function cleanGroupName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const name = value.trim().replace(/\s+/g, ' ')
+  if (name.length < 2 || name.length > 30) return null
+  if (!/^[A-Za-z0-9][A-Za-z0-9 -]*[A-Za-z0-9]$/.test(name) && !/^[A-Za-z0-9]{2}$/.test(name)) return null
+  if (/https?:\/\/|www\.|t\.me\/|discord\.gg\/|bit\.ly\/|tinyurl\.com\//i.test(name)) return null
+  return name
+}
+
+function hasSharedChat(a: string, b: string): boolean {
+  return messages.some((message) => !isGlobalThread(message.chatId) && !isGroupThread(message.chatId) && canAccessConversation(message.sender, message.recipient, a) && canAccessConversation(message.sender, message.recipient, b))
+}
+
+function groupById(id: string): StoredGroup | null {
+  return groups.find((group) => group.id === id) ?? null
+}
+
+function isGroupMember(group: StoredGroup, username: string): boolean {
+  return group.members.includes(username)
+}
+
+function persistGroup(group: StoredGroup): Promise<void> {
+  const activePool = pool
+  if (!activePool) throw new Error('Postgres storage is not available')
+  return queuePostgresWrite(async () => {
+    await activePool.query(
+      `INSERT INTO groups (id, name, creator, members, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5)
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, creator = EXCLUDED.creator, members = EXCLUDED.members, created_at = EXCLUDED.created_at`,
+      [group.id, group.name, group.creator, JSON.stringify(group.members), group.createdAt],
+    )
+  })
+}
+
+function deletePersistedGroup(id: string): Promise<void> {
+  const activePool = pool
+  if (!activePool) throw new Error('Postgres storage is not available')
+  return queuePostgresWrite(async () => {
+    await activePool.query('DELETE FROM groups WHERE id = $1', [id])
+  })
+}
+
+function groupPayload(group: StoredGroup) {
+  return {
+    id: group.id,
+    name: group.name,
+    creator: group.creator,
+    members: group.members,
+    createdAt: group.createdAt,
+  }
+}
+
 const vapidPublicKey = process.env.VAPID_PUBLIC_KEY
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY
 let vapidConfigured = false
@@ -199,6 +267,7 @@ let messages: StoredMessage[] = []
 let moments: StoredMoment[] = []
 let momentLikes = new Map<string, Set<string>>()
 let users: StoredUser[] = []
+let groups: StoredGroup[] = []
 let pool: Pool | null = null
 let sessionSecret = ''
 const storageSource = 'Postgres'
@@ -316,6 +385,25 @@ async function loadFromPostgres(activePool: Pool): Promise<void> {
     set.add(String(row.username))
     momentLikes.set(id, set)
   }
+
+  const groupRows = await activePool.query(
+    'SELECT id, name, creator, members, created_at FROM groups ORDER BY created_at ASC, id ASC',
+  )
+  groups = groupRows.rows.map((row) => {
+    const rawMembers = row.members
+    const members = Array.isArray(rawMembers)
+      ? rawMembers.filter((v): v is string => typeof v === 'string').map((v) => cleanUsername(v)).filter((v): v is string => Boolean(v))
+      : []
+    const creator = cleanUsername(row.creator) ?? String(row.creator)
+    const uniq = Array.from(new Set([creator, ...members]))
+    return {
+      id: String(row.id),
+      name: cleanGroupName(row.name) ?? String(row.name),
+      creator,
+      members: uniq,
+      createdAt: String(row.created_at),
+    }
+  }).filter((g) => isGroupThread(g.id) && g.name.length >= 2)
 }
 
 function queuePostgresWrite<T>(write: () => Promise<T>): Promise<T> {
@@ -395,6 +483,15 @@ async function initStorage(): Promise<void> {
           device_id text,
           subscription jsonb NOT NULL,
           call_notifications boolean NOT NULL DEFAULT true
+        )
+      `)
+    await activePool.query(`
+        CREATE TABLE IF NOT EXISTS groups (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          creator text NOT NULL,
+          members jsonb NOT NULL,
+          created_at text NOT NULL
         )
       `)
     await activePool.query(
@@ -1073,13 +1170,117 @@ app.get('/api/chats', (req, res) => {
   for (const message of messages) {
     if (!canAccessConversation(message.sender, message.recipient, viewer)) continue
     const peer: string | null = message.sender === viewer ? message.recipient : message.sender
-    if (!peer || peer === viewer || peer === globalThreadId) continue
+    if (!peer || peer === viewer || isGlobalThread(peer) || isGroupThread(peer)) continue
     const time = Date.parse(message.time)
     peers.set(peer, Math.max(peers.get(peer) ?? 0, Number.isFinite(time) ? time : 0))
   }
   res.json(
     [...peers].map(([username, createdAt]) => ({ username, createdAt })),
   )
+})
+
+app.get('/api/groups', (req, res) => {
+  const viewer = tokenUser(req)
+  if (!viewer) {
+    res.status(401).json({ error: errorCopy })
+    return
+  }
+  const mine = groups
+    .filter((group) => isGroupMember(group, viewer))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
+    .map(groupPayload)
+  res.json(mine)
+})
+
+app.post('/api/groups', async (req, res) => {
+  const viewer = tokenUser(req)
+  if (!viewer) {
+    res.status(401).json({ error: errorCopy })
+    return
+  }
+  const body = req.body as { name?: unknown; members?: unknown } | undefined
+  const name = cleanGroupName(body?.name)
+  const rawMembers = Array.isArray(body?.members) ? body.members : null
+  if (!name || !rawMembers) {
+    res.status(400).json({ error: errorCopy })
+    return
+  }
+  const members = Array.from(new Set(rawMembers.map((v) => cleanUsername(v)).filter((v): v is string => Boolean(v))))
+    .filter((m) => m !== viewer)
+  // v1: creator adds at least 1 other member, and only people they already chat with.
+  if (members.length < 1) {
+    res.status(400).json({ error: 'Pick at least one person to add to your group.' })
+    return
+  }
+  const invalid = members.find((m) => !users.some((u) => u.username === m) || !hasSharedChat(viewer, m))
+  if (invalid) {
+    res.status(403).json({ error: 'You can only add people you already chat with.' })
+    return
+  }
+  const id = `group_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const group: StoredGroup = {
+    id,
+    name,
+    creator: viewer,
+    members: Array.from(new Set([viewer, ...members])),
+    createdAt: new Date().toISOString(),
+  }
+  groups.push(group)
+  await persistGroup(group)
+  res.status(201).json(groupPayload(group))
+})
+
+app.post('/api/groups/:id/join', async (req, res) => {
+  const viewer = tokenUser(req)
+  if (!viewer) {
+    res.status(401).json({ error: errorCopy })
+    return
+  }
+  const group = groupById(String(req.params.id ?? ''))
+  if (!group || !isGroupMember(group, viewer)) {
+    // do not reveal existence to non-members
+    res.status(404).json({ error: errorCopy })
+    return
+  }
+  if (group.creator !== viewer) {
+    res.status(403).json({ error: errorCopy })
+    return
+  }
+  const username = cleanUsername((req.body as { username?: unknown } | undefined)?.username)
+  if (!username || !users.some((u) => u.username === username)) {
+    res.status(400).json({ error: errorCopy })
+    return
+  }
+  if (!hasSharedChat(viewer, username)) {
+    res.status(403).json({ error: 'You can only add people you already chat with.' })
+    return
+  }
+  if (!group.members.includes(username)) group.members.push(username)
+  await persistGroup(group)
+  res.json(groupPayload(group))
+})
+
+app.post('/api/groups/:id/leave', async (req, res) => {
+  const viewer = tokenUser(req)
+  if (!viewer) {
+    res.status(401).json({ error: errorCopy })
+    return
+  }
+  const group = groupById(String(req.params.id ?? ''))
+  if (!group || !isGroupMember(group, viewer)) {
+    res.status(404).json({ error: errorCopy })
+    return
+  }
+  group.members = group.members.filter((m) => m !== viewer)
+  if (group.members.length === 0) {
+    groups = groups.filter((g) => g.id !== group.id)
+    await deletePersistedGroup(group.id)
+    res.json({ ok: true, deleted: true })
+    return
+  }
+  if (group.creator === viewer) group.creator = group.members[0]
+  await persistGroup(group)
+  res.json({ ok: true })
 })
 
 app.get('/api/messages', (req, res) => {
@@ -1091,7 +1292,7 @@ app.get('/api/messages', (req, res) => {
   const requestedChatId = req.query.chatId
   if (
     typeof requestedChatId !== 'string' ||
-    (requestedChatId !== '*' && !isValidChatId(requestedChatId, globalThreadId))
+    (requestedChatId !== '*' && !isValidChatId(requestedChatId, globalThreadIds))
   ) {
     res.status(400).json({ error: errorCopy })
     return
@@ -1107,7 +1308,11 @@ app.get('/api/messages', (req, res) => {
     : 200
 
   let visible = messages.filter((message) => {
-    if (message.chatId === globalThreadId) return chatId === '*' || chatId === globalThreadId
+    if (isGlobalThread(message.chatId)) return chatId === '*' || chatId === message.chatId
+    if (isGroupThread(message.chatId)) {
+      const group = groupById(message.chatId)
+      return !!group && isGroupMember(group, viewer) && (chatId === '*' || chatId === message.chatId)
+    }
     return (
       canAccessConversation(message.sender, message.recipient, viewer) &&
       (chatId === '*' || message.chatId === chatId)
@@ -1125,12 +1330,18 @@ app.post('/api/messages', async (req, res) => {
     return
   }
   const body = req.body as Partial<StoredMessage> | undefined
-  if (!body || !isValidChatId(body.chatId, globalThreadId) || !isValidMessageText(body.text)) {
+  if (!body || !isValidChatId(body.chatId, globalThreadIds) || !isValidMessageText(body.text)) {
     res.status(400).json({ error: errorCopy })
     return
   }
-  if (
-    body.chatId !== globalThreadId &&
+  if (isGroupThread(body.chatId)) {
+    const group = groupById(body.chatId)
+    if (!group || !isGroupMember(group, viewer)) {
+      res.status(403).json({ error: errorCopy })
+      return
+    }
+  } else if (
+    !isGlobalThread(body.chatId) &&
     body.chatId !== viewer &&
     !users.some((user) => user.username === body.chatId)
   ) {
@@ -1138,8 +1349,11 @@ app.post('/api/messages', async (req, res) => {
     return
   }
 
-  if (body.chatId === globalThreadId) {
-    if (blockedGlobalText(body.text)) {
+  if (isGlobalThread(body.chatId)) {
+    // #honey-den stays kind and link-free. #science-den allows links/papers but stays kind.
+    const linkBlocked = body.chatId === globalThreadId && blockedGlobalText(body.text)
+    const profanityBlocked = body.chatId !== globalThreadId && /\b(f[\*u]ck|sh[i\*]t|b[i\*]tch|n[i\*]gg\w*|f[a\*]g\w*|retard\w*)\b/i.test(body.text)
+    if (linkBlocked || profanityBlocked) {
       res.status(400).json({ error: globalError })
       return
     }
@@ -1150,13 +1364,20 @@ app.post('/api/messages', async (req, res) => {
     }
     globalRateLimit.set(viewer, Date.now())
   }
+  if (isGroupThread(body.chatId)) {
+    // Groups work like #honey-den: kind and link-free, members only.
+    if (blockedGlobalText(body.text)) {
+      res.status(400).json({ error: globalError })
+      return
+    }
+  }
 
   const id = body.id && isValidMessageId(body.id) ? body.id : randomUUID()
   const message: StoredMessage = {
     id,
     chatId: body.chatId,
     sender: viewer,
-    recipient: body.chatId === globalThreadId ? null : body.chatId,
+    recipient: isGlobalThread(body.chatId) || isGroupThread(body.chatId) ? null : body.chatId,
     text: body.text.trim(),
     time: new Date().toISOString(),
   }
@@ -1221,6 +1442,7 @@ function looksLikeArtistMoment(chatId: string, text: string): boolean {
 function isValidMomentPayload(value: unknown): value is { chatId: string; text: string; id?: string; isArtist?: boolean } {
   if (!value || typeof value !== 'object') return false
   const body = value as { chatId?: unknown; text?: unknown; isArtist?: unknown }
+  // Moments stay as they are: #honey-den (and DMs) only, not #science-den.
   return (
     isValidChatId(body.chatId, globalThreadId) &&
     isValidMomentText(body.text) &&
@@ -1292,6 +1514,7 @@ app.get('/api/moments', (req, res) => {
     return
   }
   const requestedChatId = req.query.chatId
+  // Moments stay as they are: #honey-den (and DMs) only, not #science-den.
   if (typeof requestedChatId !== 'string' || !isValidChatId(requestedChatId, globalThreadId)) {
     res.status(400).json({ error: errorCopy })
     return
@@ -1441,12 +1664,16 @@ function sendIfOpen(socket: WebSocket, payload: unknown): void {
 }
 
 function canReceive(client: WsClient, message: StoredMessage): boolean {
-  if (message.chatId === globalThreadId) return true
+  if (isGlobalThread(message.chatId)) return true
+  if (isGroupThread(message.chatId)) {
+    const group = groupById(message.chatId)
+    return !!group && isGroupMember(group, client.user)
+  }
   return canAccessConversation(message.sender, message.recipient, client.user)
 }
 
 function canReceiveMoment(client: WsClient, moment: StoredMoment): boolean {
-  if (moment.chatId === globalThreadId) return true
+  if (isGlobalThread(moment.chatId)) return true
   return client.user === moment.sender || client.user === moment.chatId
 }
 
@@ -1504,7 +1731,16 @@ function sendMessagePush(message: StoredMessage): Promise<void> {
     sender: message.sender,
     senderName: message.sender,
   }
-  if (message.chatId === globalThreadId) return sendPushToSubscribers(payload, message.sender)
+  if (isGlobalThread(message.chatId)) return sendPushToSubscribers(payload, message.sender)
+  if (isGroupThread(message.chatId)) {
+    const group = groupById(message.chatId)
+    if (!group) return Promise.resolve()
+    return Promise.all(
+      group.members
+        .filter((m) => m !== message.sender)
+        .map((m) => sendPushToRecipient(m, payload, 'message')),
+    ).then(() => undefined)
+  }
   return message.recipient
     ? sendPushToRecipient(message.recipient, payload, 'message')
     : Promise.resolve()
@@ -1672,12 +1908,22 @@ wss.on('connection', (socket, request) => {
     }
     if (frame.type === 'typing') {
       // Only IDs and the flag cross the wire — never message content.
-      if (!isValidChatId(frame.chatId, globalThreadId) || typeof frame.isTyping !== 'boolean') {
+      if (!isValidChatId(frame.chatId, globalThreadIds) || typeof frame.isTyping !== 'boolean') {
         return
       }
       const chatId = frame.chatId
+      if (isGroupThread(chatId)) {
+        const group = groupById(chatId)
+        if (!group || !isGroupMember(group, user)) return
+        const payload = { type: 'typing', chatId, userId: user, isTyping: frame.isTyping }
+        for (const peer of clients) {
+          if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN) continue
+          if (isGroupMember(group, peer.user)) sendIfOpen(peer.socket, payload)
+        }
+        return
+      }
       if (
-        chatId !== globalThreadId &&
+        !isGlobalThread(chatId) &&
         chatId !== user &&
         !users.some((entry) => entry.username === chatId)
       ) {
@@ -1686,7 +1932,7 @@ wss.on('connection', (socket, request) => {
       const payload = { type: 'typing', chatId, userId: user, isTyping: frame.isTyping }
       for (const peer of clients) {
         if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN) continue
-        if (chatId === globalThreadId || peer.user === chatId) sendIfOpen(peer.socket, payload)
+        if (isGlobalThread(chatId) || peer.user === chatId) sendIfOpen(peer.socket, payload)
       }
       return
     }

@@ -30,6 +30,9 @@ export type Thread = {
   name: string
   username: string
   createdAt: number
+  kind?: 'dm' | 'group'
+  creator?: string
+  members?: string[]
 }
 
 const THREADS_KEY = 'honden.threads.v2'
@@ -99,6 +102,7 @@ export function loadThreads(): Thread[] {
         return false
       }
       const thread = item as Thread
+      if (thread.kind === 'group') return typeof thread.id === 'string' && thread.id.startsWith('group_')
       return isRealThreadName(thread.username) && isRealThreadName(thread.name)
     })
   } catch {

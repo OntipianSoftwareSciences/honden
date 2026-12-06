@@ -156,9 +156,19 @@ class KeyMismatchError extends Error {
 }
 
 const globalThreadId = '#honey-den'
+const scienceThreadId = '#science-den'
+const isGlobalThread = (id: string) => id === globalThreadId || id === scienceThreadId
+const isGroupThreadId = (id: string) => /^group_[a-z0-9_-]{6,64}$/.test(id)
+const isSharedThread = (id: string) => isGlobalThread(id) || isGroupThreadId(id)
 const globalThread: Thread = {
   id: globalThreadId,
   name: globalThreadId,
+  username: 'everyone',
+  createdAt: 0,
+}
+const scienceThread: Thread = {
+  id: scienceThreadId,
+  name: scienceThreadId,
   username: 'everyone',
   createdAt: 0,
 }
@@ -233,14 +243,14 @@ async function toChatMessage(message: WireMessage, identity: Identity | null): P
   const timestamp = new Date(message.time).getTime()
   const sender = normalizeUsername(message.sender)
   let activeIdentity = identity
-  if (!activeIdentity && message.chatId !== globalThreadId && looksEncrypted(message.text)) {
+  if (!activeIdentity && !isSharedThread(message.chatId) && looksEncrypted(message.text)) {
     // A live DM can arrive before React publishes the identity that just loaded.
     const loaded = await loadIdentity(ownUsername).catch(() => null)
     activeIdentity = loaded?.identity ?? null
   }
   const text = await decryptWireText(message.text, activeIdentity, sender, message.chatId)
   const threadId =
-    message.chatId === globalThreadId ? globalThreadId : sender === ownUsername ? message.chatId : sender
+    isSharedThread(message.chatId) ? message.chatId : sender === ownUsername ? message.chatId : sender
   return {
     id: message.id,
     threadId,
@@ -266,7 +276,7 @@ type WireMoment = {
 async function toHoneyMoment(message: WireMoment, identity: Identity | null): Promise<HoneyMoment | null> {
   const sender = normalizeUsername(message.sender)
   let activeIdentity = identity
-  if (!activeIdentity && message.chatId !== globalThreadId && looksEncrypted(message.text)) {
+  if (!activeIdentity && !isSharedThread(message.chatId) && looksEncrypted(message.text)) {
     const loaded = await loadIdentity(ownUsername).catch(() => null)
     activeIdentity = loaded?.identity ?? null
   }
@@ -303,6 +313,24 @@ async function loadChatsFromServer(): Promise<Thread[]> {
       name: item.username,
       username: item.username,
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+    }))
+}
+
+async function loadGroupsFromServer(): Promise<Thread[]> {
+  const response = await fetch(apiUrl('/api/groups'), { headers: authHeaders() })
+  if (!response.ok) throw new Error('group load failed')
+  const data = (await response.json()) as Array<{ id?: unknown; name?: unknown; creator?: unknown; members?: unknown; createdAt?: unknown }>
+  if (!Array.isArray(data)) return []
+  return data
+    .filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string')
+    .map((item) => ({
+      id: String(item.id),
+      name: String(item.name),
+      username: String(item.name),
+      createdAt: Date.parse(String(item.createdAt ?? '')) || Date.now(),
+      kind: 'group' as const,
+      creator: typeof item.creator === 'string' ? item.creator : undefined,
+      members: Array.isArray(item.members) ? item.members.filter((m): m is string => typeof m === 'string') : [],
     }))
 }
 
@@ -1009,12 +1037,11 @@ export default function App() {
         if (frame.type === 'message' && frame.message) {
           const wire = frame.message as WireMessage
           const sender = normalizeUsername(wire.sender ?? '')
-          const messageThreadId =
-            wire.chatId === globalThreadId
-              ? globalThreadId
-              : sender === ownUsername
-                ? wire.chatId
-                : sender
+          const messageThreadId = isGlobalThread(wire.chatId)
+            ? wire.chatId
+            : sender === ownUsername
+              ? wire.chatId
+              : sender
           // The delivered message ends the typing line without waiting for a timer.
           setTypingByThread((current) => updateTyping(current, messageThreadId, sender, false))
           if (wire.id && wire.time) {
@@ -1040,7 +1067,7 @@ export default function App() {
               setMessages((current) => mergeChatMessages(current, [chat]))
               // A first message can arrive before /api/chats knows the thread.
               // Add it now so the conversation is visible without a reload.
-              if (chat.threadId !== globalThreadId) {
+              if (!isGlobalThread(chat.threadId)) {
                 setThreads((current) =>
                   current.some((thread) => thread.id === chat.threadId)
                     ? current
@@ -1066,7 +1093,9 @@ export default function App() {
           )
           const chatId = typeof frame.chatId === 'string' ? frame.chatId : ''
           if (sender && sender !== ownUsername && chatId && frame.isTyping !== undefined) {
-            const threadId = typingThreadId(chatId, sender, ownUsername, globalThreadId)
+            const threadId = isSharedThread(chatId)
+              ? chatId
+              : typingThreadId(chatId, sender, ownUsername, globalThreadId)
             setTypingByThread((current) =>
               updateTyping(current, threadId, sender, frame.isTyping === true),
             )
@@ -1163,13 +1192,18 @@ export default function App() {
   }, [authToken, identity, authedScreen])
 
   // The initial /api/chats call can fail while Render is asleep. Retry as soon
-  // as the socket is live so DMs appear without a reload.
+  // as the socket is live so DMs/groups appear without a reload.
   async function refreshThreads() {
     try {
-      const chats = await loadChatsFromServer()
+      const [chats, groupThreads] = await Promise.all([loadChatsFromServer(), loadGroupsFromServer()])
       setThreads((current) => {
         const byId = new Map(current.map((thread) => [thread.id, thread]))
-        for (const thread of chats) byId.set(thread.id, thread)
+        // remove groups no longer present for this user
+        for (const existing of current) {
+          if (existing.kind === 'group' && !groupThreads.some((g) => g.id === existing.id)) byId.delete(existing.id)
+        }
+        for (const thread of chats) byId.set(thread.id, { ...byId.get(thread.id), ...thread })
+        for (const thread of groupThreads) byId.set(thread.id, thread)
         const merged = [...byId.values()]
         saveThreads(merged)
         return merged
@@ -1192,7 +1226,7 @@ export default function App() {
   }, [activeRelayUrl])
 
   async function encryptedWireText(item: OutboxMessage): Promise<string> {
-    if (item.threadId === globalThreadId) return item.text
+    if (isGlobalThread(item.threadId)) return item.text
     if (item.text !== item.plain) return item.text
     const loaded = identityRef.current
       ? null
@@ -1561,7 +1595,7 @@ export default function App() {
     }
 
     let text = payload
-    if (threadId !== globalThreadId) {
+    if (!isGlobalThread(threadId)) {
       const current = identityRef.current ?? (await loadIdentity(ownUsername).catch(() => null))?.identity ?? null
       if (current) {
         identityRef.current = current
@@ -1648,6 +1682,45 @@ export default function App() {
     if (await addByUsername(username)) {
       setActiveThreadId(username)
       navigate('chat')
+    }
+  }
+
+  async function createGroup(name: string, members: string[]): Promise<string | null> {
+    const cleanName = name.trim().replace(/\s+/g, ' ')
+    if (cleanName.length < 2 || cleanName.length > 30 || !/^[A-Za-z0-9][A-Za-z0-9 -]*[A-Za-z0-9]$/.test(cleanName) && !/^[A-Za-z0-9]{2}$/.test(cleanName)) {
+      return 'Group name must be 2-30 characters (letters, numbers, spaces, hyphens).'
+    }
+    const picked = Array.from(new Set(members.map((m) => normalizeUsername(m)).filter(Boolean))).filter((m) => m !== ownUsername)
+    if (picked.length < 1) return 'Pick at least one person to add.'
+    try {
+      const response = await fetch(apiUrl('/api/groups'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ name: cleanName, members: picked }),
+      })
+      const data = (await response.json().catch(() => ({}))) as { id?: string; name?: string; creator?: string; members?: string[]; createdAt?: string; error?: string }
+      if (!response.ok || typeof data.id !== 'string' || typeof data.name !== 'string') {
+        return typeof data.error === 'string' ? data.error : "We couldn't create that group. Try again."
+      }
+      const thread: Thread = {
+        id: data.id,
+        name: data.name,
+        username: data.name,
+        createdAt: Date.parse(data.createdAt ?? '') || Date.now(),
+        kind: 'group',
+        creator: data.creator,
+        members: Array.isArray(data.members) ? data.members : [],
+      }
+      setThreads((current) => {
+        const next = [...current.filter((t) => t.id !== thread.id), thread]
+        saveThreads(next)
+        return next
+      })
+      setActiveThreadId(thread.id)
+      navigate('chat')
+      return null
+    } catch {
+      return "We couldn't create that group. Try again."
     }
   }
 
@@ -1836,7 +1909,7 @@ export default function App() {
     const next = [...blockedGlobalSenders, sender]
     setBlockedGlobalSenders(next)
     saveBlockedGlobalSenders(next)
-    setNotice(`Messages from @${sender} are hidden in #honey-den.`)
+    setNotice(`Messages from @${sender} are hidden in global chat.`)
   }
 
   async function reportGlobalMessage(message: ChatMessage) {
@@ -1856,7 +1929,7 @@ export default function App() {
     }
   }
 
-  const visibleThreads = settings.showGlobalChat ? [globalThread, ...threads] : threads
+  const visibleThreads = settings.showGlobalChat ? [globalThread, scienceThread, ...threads] : threads
 
   let screenView = (
     <Onboarding
@@ -1899,7 +1972,7 @@ export default function App() {
     )
   } else if (screen === 'moments') {
     const threadId = activeThreadId || globalThreadId
-    const threadName = threadId === globalThreadId ? '#honey-den' : `@${threadId}`
+    const threadName = isGlobalThread(threadId) ? threadId : `@${threadId}`
     screenView = (
       <HoneyMoments
         threadName={threadName}
@@ -1915,11 +1988,14 @@ export default function App() {
     )
   } else if (screen === 'chat') {
     const thread =
-      activeThreadId === globalThreadId
+      (activeThreadId === globalThreadId
         ? globalThread
-        : threads.find((item) => item.id === activeThreadId) ?? threads[0]
+        : activeThreadId === scienceThreadId
+          ? scienceThread
+          : threads.find((item) => item.id === activeThreadId)) ?? threads[0]
     const threadId = thread?.id ?? activeThreadId
-    const isGlobal = threadId === globalThreadId
+    const isGlobal = isGlobalThread(threadId)
+    const isGroup = thread?.kind === 'group' || isGroupThreadId(threadId)
     const visible = messages
       .filter((message) => message.threadId === threadId)
       .filter(
@@ -1954,6 +2030,7 @@ export default function App() {
             onOpenThread={openThread}
             onNewThread={newThread}
             onAddUser={() => navigate('addUser')}
+            onCreateGroup={createGroup}
             onOpenMoments={openMoments}
             hasNewMoment={hasNewMoment}
           />
@@ -1977,6 +2054,13 @@ export default function App() {
                   <p className="text-[13px] text-soft-grey">
                     A shared channel for everyone in HonDen.
                   </p>
+                </>
+              ) : isGroup ? (
+                <>
+                  <p className="readable-text break-words font-semibold text-warm-charcoal">
+                    #{thread?.name ?? 'group'}
+                  </p>
+                  <p className="text-[13px] text-soft-grey">Private group — only members can see this.</p>
                 </>
               ) : (
                 <>
@@ -2357,6 +2441,7 @@ export default function App() {
             onOpenThread={openThread}
             onNewThread={newThread}
             onAddUser={() => navigate('addUser')}
+            onCreateGroup={createGroup}
             headerUserButton={
               layout.width < 768 ? (
                 <UserAvatarButton
