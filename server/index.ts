@@ -65,6 +65,71 @@ type StoredGroup = {
   createdAt: string
 }
 
+type HiveRole = 'listener' | 'speaker'
+type HiveParticipant = {
+  username: string
+  role: HiveRole
+  muted: boolean
+  video: boolean
+  handUp: boolean
+  joinedAt: string
+}
+type HiveSubject = { kind: 'paper' | 'song' | 'picture' | 'note'; label: string } | null
+type HiveFocus = { type: 'speaker' | 'person' | 'subject'; person?: string }
+type HiveRoom = {
+  callId: string
+  groupId: string
+  creator: string
+  startedBy: string
+  createdAt: string
+  participants: Map<string, HiveParticipant>
+  focus: HiveFocus
+  subject: HiveSubject
+}
+const hiveRooms = new Map<string, HiveRoom>()
+const HIVE_MAX = 4
+
+function hivePayload(room: HiveRoom) {
+  return {
+    callId: room.callId,
+    groupId: room.groupId,
+    creator: room.creator,
+    startedBy: room.startedBy,
+    createdAt: room.createdAt,
+    max: HIVE_MAX,
+    subject: room.subject,
+    focus: room.focus,
+    participants: [...room.participants.values()].sort((a,b)=>a.joinedAt.localeCompare(b.joinedAt)),
+  }
+}
+
+function hiveRoomForGroup(groupId: string): HiveRoom | null {
+  for (const room of hiveRooms.values()) if (room.groupId === groupId) return room
+  return null
+}
+
+function sendHiveState(room: HiveRoom) {
+  const group = groupById(room.groupId)
+  if (!group) return
+  const payload = { type: 'hive:state', room: hivePayload(room) }
+  for (const client of clients) {
+    if (client.socket.readyState !== WebSocket.OPEN) continue
+    if (isGroupMember(group, client.user)) sendIfOpen(client.socket, payload)
+  }
+}
+
+function endHiveRoom(room: HiveRoom, reason = 'ended') {
+  const group = groupById(room.groupId)
+  hiveRooms.delete(room.callId)
+  if (!group) return
+  const payload = { type: 'hive:ended', groupId: room.groupId, callId: room.callId, reason }
+  for (const client of clients) {
+    if (client.socket.readyState !== WebSocket.OPEN) continue
+    if (isGroupMember(group, client.user)) sendIfOpen(client.socket, payload)
+  }
+}
+
+
 const here = dirname(fileURLToPath(import.meta.url))
 const legacyDataDir = join(here, 'data')
 const apkReleaseUrl =
@@ -1283,6 +1348,111 @@ app.post('/api/groups/:id/leave', async (req, res) => {
   res.json({ ok: true })
 })
 
+function requireGroupMember(req: Request, res: any): { viewer: string; group: StoredGroup } | null {
+  const viewer = tokenUser(req)
+  if (!viewer) { res.status(401).json({ error: errorCopy }); return null }
+  const group = groupById(String(req.params.id ?? ''))
+  if (!group || !isGroupMember(group, viewer)) { res.status(404).json({ error: errorCopy }); return null }
+  return { viewer, group }
+}
+
+app.get('/api/hive/:id', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  res.json({ room: room ? hivePayload(room) : null })
+})
+
+app.post('/api/hive/:id/start', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const existing = hiveRoomForGroup(ctx.group.id)
+  if (existing) { res.json({ room: hivePayload(existing) }); return }
+  const room: HiveRoom = {
+    callId: `hive_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    groupId: ctx.group.id,
+    creator: ctx.group.creator,
+    startedBy: ctx.viewer,
+    createdAt: new Date().toISOString(),
+    participants: new Map(),
+    focus: { type: 'speaker' },
+    subject: null,
+  }
+  room.participants.set(ctx.viewer, { username: ctx.viewer, role: 'listener', muted: true, video: false, handUp: false, joinedAt: new Date().toISOString() })
+  hiveRooms.set(room.callId, room)
+  sendHiveState(room)
+  res.status(201).json({ room: hivePayload(room) })
+})
+
+app.post('/api/hive/:id/join', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  if (!room) { res.status(404).json({ error: 'No Hive Call is happening right now.' }); return }
+  if (room.participants.has(ctx.viewer)) { res.json({ room: hivePayload(room) }); return }
+  if (room.participants.size >= HIVE_MAX) { res.status(403).json({ error: 'This Hive Call is full (max 4 people).' }); return }
+  room.participants.set(ctx.viewer, { username: ctx.viewer, role: 'listener', muted: true, video: false, handUp: false, joinedAt: new Date().toISOString() })
+  sendHiveState(room)
+  res.json({ room: hivePayload(room) })
+})
+
+app.post('/api/hive/:id/leave', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  if (!room) { res.json({ ok: true }); return }
+  room.participants.delete(ctx.viewer)
+  // If creator leaves, call ends for everyone — no one is left alone in a call.
+  if (ctx.viewer === room.creator || room.participants.size === 0) {
+    endHiveRoom(room, 'creator-left')
+    res.json({ ok: true, ended: true })
+    return
+  }
+  sendHiveState(room)
+  res.json({ ok: true })
+})
+
+app.post('/api/hive/:id/buzz', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  if (!room) { res.status(404).json({ error: 'No Hive Call is happening right now.' }); return }
+  const p = room.participants.get(ctx.viewer)
+  if (!p) { res.status(403).json({ error: 'Join the Hive Call first.' }); return }
+  p.handUp = !p.handUp
+  // Buzz in = request to speak (listener). Actual speaking/center focus comes with media slice; for now mark speaker role when buzzing in.
+  if (p.handUp) { p.role = 'speaker'; p.muted = false; room.focus = { type: 'speaker', person: ctx.viewer } }
+  else { p.role = 'listener'; p.muted = true }
+  sendHiveState(room)
+  res.json({ room: hivePayload(room) })
+})
+
+app.post('/api/hive/:id/pass', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  if (!room) { res.status(404).json({ error: 'No Hive Call is happening right now.' }); return }
+  const p = room.participants.get(ctx.viewer)
+  if (!p) { res.status(403).json({ error: 'Join the Hive Call first.' }); return }
+  p.role = 'listener'; p.muted = true; p.handUp = false
+  // focus next hand-up speaker or leave as speaker-focus without person
+  const next = [...room.participants.values()].find((x) => x.handUp && x.username !== ctx.viewer)
+  room.focus = next ? { type: 'speaker', person: next.username } : { type: 'speaker' }
+  sendHiveState(room)
+  res.json({ room: hivePayload(room) })
+})
+
+app.post('/api/hive/:id/end', (req, res) => {
+  const ctx = requireGroupMember(req, res)
+  if (!ctx) return
+  const room = hiveRoomForGroup(ctx.group.id)
+  if (!room) { res.json({ ok: true }); return }
+  if (ctx.viewer !== room.creator) { res.status(403).json({ error: 'Only the group creator can end this Hive Call for everyone.' }); return }
+  endHiveRoom(room, 'ended')
+  res.json({ ok: true })
+})
+
+
 app.get('/api/messages', (req, res) => {
   const viewer = tokenUser(req)
   if (!viewer) {
@@ -1936,6 +2106,36 @@ wss.on('connection', (socket, request) => {
       }
       return
     }
+    // Hive Call signaling (group-member-only, no public/ring). Kept separate from 1:1 call:*.
+    if (
+      typeof frame.type === 'string' &&
+      frame.type.startsWith('hive:') &&
+      typeof (frame as any).groupId === 'string' &&
+      typeof frame.callId === 'string'
+    ) {
+      const groupId = String((frame as any).groupId)
+      const room = hiveRoomForGroup(groupId)
+      if (!room || room.callId !== frame.callId) return
+      const group = groupById(groupId)
+      if (!group || !isGroupMember(group, user) || !room.participants.has(user)) return
+      const to = typeof frame.to === 'string' ? frame.to.trim().replace(/^@/, '').toLowerCase() : ''
+      if (to) {
+        if (!isGroupMember(group, to) || !room.participants.has(to)) return
+        const payload = JSON.stringify({ ...frame, to, from: user, peerName: typeof frame.peerName === 'string' ? frame.peerName : user })
+        for (const peer of clients) {
+          if (peer.user.trim().toLowerCase() === to && peer.socket.readyState === WebSocket.OPEN) peer.socket.send(payload)
+        }
+      } else {
+        // Broadcast to other participants in this room only (e.g. presence/leave notice)
+        const payload = JSON.stringify({ ...frame, from: user, peerName: typeof frame.peerName === 'string' ? frame.peerName : user })
+        for (const peer of clients) {
+          if (peer.user === user || peer.socket.readyState !== WebSocket.OPEN) continue
+          if (room.participants.has(peer.user)) sendIfOpen(peer.socket, payload as any)
+        }
+      }
+      return
+    }
+
     if (
       typeof frame.type === 'string' &&
       frame.type.startsWith('call:') &&

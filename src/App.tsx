@@ -101,6 +101,7 @@ import {
   type SignalEvent,
 } from './api/client'
 import { callManager, type CallSnapshot } from './webrtc/callManager'
+import { hiveCallManager, type HiveMediaSnapshot } from './webrtc/hiveCallManager'
 import {
   dismissAndroidCallAlert,
   isAndroidPushRuntime,
@@ -314,6 +315,16 @@ async function loadChatsFromServer(): Promise<Thread[]> {
       username: item.username,
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
     }))
+}
+
+async function fetchHiveRoom(groupId: string, token: string | null): Promise<any | null> {
+  try {
+    const tok = token ?? getSignalToken()
+      const res = await fetch(apiUrl(`/api/hive/${encodeURIComponent(groupId)}`), { headers: tok ? { Authorization: `Bearer ${tok}` } : {} })
+    if (!res.ok) return null
+    const data = await res.json().catch(() => ({} as any))
+    return (data as any).room ?? null
+  } catch { return null }
 }
 
 async function loadGroupsFromServer(): Promise<Thread[]> {
@@ -643,6 +654,47 @@ export default function App() {
   const [connection, setConnection] = useState<ConnectionStatus>('connecting')
   const [connectionDetail, setConnectionDetail] = useState<ConnectionDetail | undefined>()
   const [call, setCall] = useState<CallSnapshot>(() => callManager.snapshot())
+
+  const [hiveRoom, setHiveRoom] = useState<any | null>(null)
+  const [hiveBusy, setHiveBusy] = useState(false)
+  const [hiveNotice, setHiveNotice] = useState('')
+  const [hiveMedia, setHiveMedia] = useState<HiveMediaSnapshot>({ active: false, muted: true, localStream: null, remoteStreams: [], error: '' })
+  useEffect(() => hiveCallManager.subscribe(setHiveMedia), [])
+  const [hiveManualFocus, setHiveManualFocus] = useState<{type:'person';username:string}|{type:'subject'}|null>(null)
+  const [hiveSubject, setHiveSubject] = useState<{kind:'paper'|'song'|'picture'|'note'; label:string} | null>(null)
+  const [hiveSubjectDraft, setHiveSubjectDraft] = useState('')
+  const [hiveShowSubject, setHiveShowSubject] = useState(false)
+  const [hiveLastSpeaker, setHiveLastSpeaker] = useState('')
+
+
+
+  async function hiveAction(groupId: string, action: 'start'|'join'|'leave'|'buzz'|'pass'|'end') {
+    setHiveBusy(true)
+    setHiveNotice('')
+    try {
+      const res = await fetch(apiUrl(`/api/hive/${encodeURIComponent(groupId)}/${action}`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: '{}',
+      })
+      const data = await res.json().catch(() => ({} as any))
+      if (!res.ok) { setHiveNotice((data as any).error || "We couldn't do that right now."); return }
+      if (action === 'leave' || action === 'end') {
+        // ended/left locally; server also broadcasts hive:ended/state
+        if (action === 'end' || action === 'leave') setHiveRoom(null)
+      } else if ((data as any).room) {
+        setHiveRoom((data as any).room)
+      } else {
+        setHiveRoom(await fetchHiveRoom(groupId, authToken ?? null))
+      }
+    } catch {
+      setHiveNotice("We couldn't reach the Hive Call right now.")
+    } finally {
+      setHiveBusy(false)
+    }
+  }
+
+
   const [draft, setDraft] = useState('')
   const [hasNewMoment, setHasNewMoment] = useState(false)
   const [moments, setMoments] = useState<HoneyMoment[]>([])
@@ -776,6 +828,42 @@ export default function App() {
   }, [])
 
   useEffect(() => () => stopTyping(activeThreadId), [activeThreadId])
+
+  useEffect(() => {
+    if (!activeThreadId || !isGroupThreadId(activeThreadId)) { setHiveRoom(null); setHiveNotice(''); return }
+    let cancelled = false
+    void (async () => {
+      const room = await fetchHiveRoom(activeThreadId, authToken ?? null)
+      if (!cancelled) setHiveRoom(room)
+    })()
+    return () => { cancelled = true }
+  }, [activeThreadId, authToken])
+
+  useEffect(() => {
+    const room = hiveRoom
+    const inRoom = room && Array.isArray(room.participants) && room.participants.some((p: any) => p.username === ownUsername)
+    if (!inRoom || !room?.groupId || !room?.callId) {
+      void hiveCallManager.leave(false)
+      return
+    }
+    const me = room.participants.find((p: any) => p.username === ownUsername)
+    const wantMic = Boolean(me?.handUp) // buzz in = speak; listener = no mic
+    const participants = room.participants.map((p: any) => p.username).filter(Boolean)
+    void hiveCallManager.sync({ groupId: room.groupId, callId: room.callId, me: ownUsername, participants, wantMic })
+  }, [hiveRoom, ownUsername])
+
+  // Local-only "who is talking" hint: when someone buzzes in / becomes speaker, make them focus.
+  useEffect(() => {
+    if (!hiveRoom?.participants) return
+    const speaker = [...hiveRoom.participants].find((p: any) => p.handUp && p.role === 'speaker')?.username
+      || [...hiveRoom.participants].find((p: any) => p.handUp)?.username
+    if (speaker && speaker !== hiveLastSpeaker) {
+      setHiveLastSpeaker(speaker)
+      setHiveManualFocus(null) // auto-focus on the new speaker
+    }
+  }, [hiveRoom, hiveLastSpeaker])
+
+
 
   useEffect(() => {
     void startChannel().then(() => setStatus(getChannelStatus()))
@@ -1104,6 +1192,20 @@ export default function App() {
         if (frame.type === 'delete' && frame.id) {
           setMessages((current) => current.filter((item) => item.id !== frame.id))
         }
+        if (frame.type === 'hive:state' && (frame as any).room) {
+          const room = (frame as any).room
+          if (room && typeof room.groupId === 'string') {
+            setHiveRoom((current: any) => (activeThreadId === room.groupId || current?.groupId === room.groupId ? room : current))
+          }
+        }
+        if (frame.type === 'hive:ended') {
+          const gid = typeof (frame as any).groupId === 'string' ? (frame as any).groupId : ''
+          setHiveRoom((current: any) => (current?.groupId === gid ? null : current))
+          void hiveCallManager.leave(false)
+        }
+        if (typeof frame.type === 'string' && frame.type.startsWith('hive:') && frame.type !== 'hive:state' && frame.type !== 'hive:ended') {
+          void hiveCallManager.handleSignal(frame)
+        }
         if (frame.type === 'moment' && frame.moment) {
           const wire = frame.moment as WireMoment
           void toHoneyMoment(wire, identityRef.current).then((moment) => {
@@ -1184,6 +1286,7 @@ export default function App() {
     callManager.setSignalingSender((event) =>
       controller.send({ ...event, peerName: `@${ownUsername}` }),
     )
+    hiveCallManager.setSender((event) => controller.send({ ...event, peerName: `@${ownUsername}` }))
     socketRef.current = controller
     return () => {
       socketRef.current = null
@@ -2130,6 +2233,104 @@ export default function App() {
               </button>
             )}
           </header>
+
+          {isGroup && (
+            <div className="mx-4 mt-3 rounded-2xl border border-border bg-soft-blush/40 px-4 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-warm-charcoal">Hive Call</p>
+                  <p className="text-[13px] text-soft-grey">
+                    {hiveRoom
+                      ? `Warm den open · ${hiveRoom.participants?.length ?? 0}/${hiveRoom.max ?? 4} people · join as a listener`
+                      : 'A calm voice space for this group. No pressure to talk.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {!hiveRoom ? (
+                    <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'start')} className="rounded-xl bg-heart-pink px-3 py-2 text-sm font-bold text-white disabled:opacity-60">Start Hive Call</button>
+                  ) : hiveRoom.participants?.some((p: any) => p.username === ownUsername) ? (
+                    <>
+                      <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'buzz')} className="rounded-xl border border-border bg-white px-3 py-2 text-sm font-semibold text-warm-charcoal disabled:opacity-60">
+                        {hiveRoom.participants?.find((p:any)=>p.username===ownUsername)?.handUp ? 'Listening again' : 'Buzz in'}
+                      </button>
+                      <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'pass')} className="rounded-xl border border-border bg-white px-3 py-2 text-sm font-semibold text-warm-charcoal disabled:opacity-60">Pass the honey</button>
+                      <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'leave')} className="rounded-xl border border-border bg-white px-3 py-2 text-sm font-semibold text-warm-charcoal disabled:opacity-60">Leave</button>
+                      {hiveRoom.creator === ownUsername && (
+                        <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'end')} className="rounded-xl border border-soft-red px-3 py-2 text-sm font-semibold text-soft-red disabled:opacity-60">End for everyone</button>
+                      )}
+                    </>
+                  ) : (
+                    <button type="button" disabled={hiveBusy} onClick={() => void hiveAction(threadId, 'join')} className="rounded-xl bg-heart-pink px-3 py-2 text-sm font-bold text-white disabled:opacity-60">Join as listener</button>
+                  )}
+                </div>
+              </div>
+              {hiveRoom && hiveRoom.participants?.some((p: any) => p.username === ownUsername) && (
+                <p className="mt-2 text-[13px] text-soft-grey">BORK: Welcome in. You can listen quietly, or buzz in when you want to talk.</p>
+              )}
+              {hiveRoom && (() => {
+                const participants = (hiveRoom.participants ?? []) as any[]
+                const speakers = participants.filter((p) => p.handUp)
+                const autoSpeaker = speakers[0]?.username || ''
+                const focusSubject = hiveManualFocus?.type === 'subject' && hiveSubject
+                const focusPerson = hiveManualFocus?.type === 'person' ? hiveManualFocus.username : (focusSubject ? '' : autoSpeaker)
+                const centerLabel = focusSubject
+                  ? `Talking about: ${hiveSubject?.label}`
+                  : focusPerson
+                    ? `@${focusPerson}`
+                    : 'Listening together'
+                const centerSub = focusSubject
+                  ? 'Subject in focus'
+                  : focusPerson
+                    ? (speakers.some((s) => s.username === focusPerson) ? 'buzzing in' : 'in focus')
+                    : 'quiet moment'
+                const ordered = [...participants].sort((a,b) => (a.username === focusPerson ? 1 : 0) - (b.username === focusPerson ? 1 : 0))
+                const outer = ordered.filter((p) => !(focusPerson && p.username === focusPerson) && !(focusSubject)).slice(0, 5)
+                const ring = focusSubject ? ordered.slice(0, 6) : outer
+                const Hex = ({ label, sub, active, speaker, onClick }: {label:string; sub:string; active?:boolean; speaker?:boolean; onClick?:()=>void}) => (
+                  <button type="button" onClick={onClick} className={`flex h-24 w-24 items-center justify-center px-2 text-center text-[11px] font-semibold transition ${active ? 'bg-[#f6d365] text-warm-charcoal shadow-[0_0_0_2px_#f3c969,0_8px_24px_rgba(246,211,101,0.45)]' : 'bg-[#fff7fb] text-soft-grey border border-[#f2d9e5] shadow-[0_0_0_1px_#f7e8ef,0_6px_18px_rgba(255,182,213,0.25)]'}`} style={{ clipPath: 'polygon(25% 6%, 75% 6%, 100% 50%, 75% 94%, 25% 94%, 0% 50%)' }}>
+                    <span><span className="block break-words leading-tight">{label}</span><span className="mt-1 block text-[10px] font-normal opacity-80">{sub}</span>{speaker ? <span className="mt-1 block text-[10px]">warm glow</span> : null}</span>
+                  </button>
+                )
+                return (
+                  <div className="mt-3">
+                    <div className="flex flex-wrap items-center justify-center gap-3">
+                      {ring.slice(0,2).map((p:any) => (
+                        <Hex key={p.username} label={`@${p.username}`} sub={p.handUp ? 'buzzing' : 'listening'} onClick={() => setHiveManualFocus({type:'person', username: p.username})} />
+                      ))}
+                      <Hex label={centerLabel} sub={centerSub} active onClick={() => setHiveManualFocus(null)} />
+                      {ring.slice(2,4).map((p:any) => (
+                        <Hex key={p.username} label={`@${p.username}`} sub={p.handUp ? 'buzzing' : 'listening'} onClick={() => setHiveManualFocus({type:'person', username: p.username})} />
+                      ))}
+                    </div>
+                    {ring.length > 4 && (
+                      <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+                        {ring.slice(4,6).map((p:any) => (
+                          <Hex key={p.username} label={`@${p.username}`} sub={p.handUp ? 'buzzing' : 'listening'} onClick={() => setHiveManualFocus({type:'person', username: p.username})} />
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => setHiveShowSubject((v)=>!v)} className="rounded-xl border border-border bg-white px-3 py-2 text-xs font-semibold text-warm-charcoal">Focus subject</button>
+                      {hiveSubject && <button type="button" onClick={() => { setHiveManualFocus({type:'subject'}); }} className="rounded-xl border border-border bg-white px-3 py-2 text-xs font-semibold text-warm-charcoal">Put subject in center</button>}
+                      {hiveManualFocus && <button type="button" onClick={() => setHiveManualFocus(null)} className="rounded-xl border border-border bg-white px-3 py-2 text-xs font-semibold text-warm-charcoal">Back to auto-focus</button>}
+                    </div>
+                    {hiveShowSubject && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <input value={hiveSubjectDraft} onChange={(e)=>setHiveSubjectDraft(e.target.value)} placeholder="Paper / song / picture name" className="min-w-[180px] flex-1 rounded-xl border border-border bg-white px-3 py-2 text-sm" />
+                        <button type="button" onClick={() => { const label = hiveSubjectDraft.trim(); if (!label) return; setHiveSubject({kind:'note', label}); setHiveManualFocus({type:'subject'}); setHiveShowSubject(false); }} className="rounded-xl bg-heart-pink px-3 py-2 text-sm font-bold text-white">Focus</button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+              {hiveNotice && <p className="mt-2 text-sm text-deep-rose">{hiveNotice}</p>}
+              {hiveMedia.error && <p className="mt-2 text-sm text-deep-rose">{hiveMedia.error}</p>}
+              <p className="mt-2 text-[12px] text-soft-grey">v1: voice-first room lobby (max 4). No recording. Only this group can see or join.</p>
+              {hiveMedia.remoteStreams.map((r) => (
+                <audio key={r.username} autoPlay playsInline ref={(el) => { if (el && el.srcObject !== r.stream) el.srcObject = r.stream }} />
+              ))}
+            </div>
+          )}
 
           <div
             ref={messageBounce.ref}
