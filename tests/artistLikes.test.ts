@@ -37,6 +37,8 @@ function render(moments: HoneyMoment[], ownUsername = 'sukar3tto'): string {
       threadName: '#honey-den',
       moments,
       ownUsername,
+      creating: false,
+      onCreateChange: () => undefined,
       onBack: () => undefined,
       onCreate: async () => null,
       onDelete: async () => undefined,
@@ -59,7 +61,7 @@ test('liking from @sukar3tto shows ♡ 1 through the authenticated like endpoint
 
   assert.match(serverSource, /app\.post\('\/api\/moments\/:id\/like', async \(req, res\) =>/)
   assert.match(serverSource, /const viewer = tokenUser\(req\)/)
-  assert.match(serverSource, /if \(!moment \|\| !moment\.isArtist\)/)
+  assert.doesNotMatch(serverSource, /if \(!moment \|\| !moment\.isArtist\)/)
 
   const markup = render([artistMoment(liked)])
   assert.match(markup, /<span aria-hidden="true">♡<\/span><span[^>]*>1<\/span>/)
@@ -91,14 +93,13 @@ test('unliking from one account returns to ♡ 1 and survives reload', () => {
   assert.match(markup, /<span aria-hidden="true">♡<\/span><span[^>]*>1<\/span>/)
 })
 
-test('a regular photo Moment still has a heart with no number', () => {
+test('a regular photo Moment shows a heart with a count', () => {
   const markup = render([artistMoment({
     artist: undefined,
-    likeCount: undefined,
+    likeCount: 2,
     mediaKind: 'image',
     mediaDataUrl: 'data:image/png;base64,AAAA',
   })])
-  assert.match(markup, /<span aria-hidden="true">♡<\/span><\/button>/)
-  assert.doesNotMatch(markup, /<span[^>]*text-\[16px\][^>]*>\d+<\/span>/)
+  assert.match(markup, /<span aria-hidden="true">♡<\/span><span[^>]*>2<\/span>/)
   assert.match(markup, /<img/)
 })

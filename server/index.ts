@@ -1274,9 +1274,8 @@ function persistMomentLike(id: string, username: string, liked: boolean): Promis
   })
 }
 
-/** Like counts are sent only for Artist moments; regular hearts stay local-only. */
+/** Like counts are shared for all moments so every viewer sees the same number. */
 function momentForViewer(moment: StoredMoment, viewer: string): StoredMoment {
-  if (!moment.isArtist) return { ...moment }
   const likes = momentLikes.get(moment.id) ?? new Set<string>()
   return {
     ...moment,
@@ -1384,7 +1383,7 @@ app.post('/api/moments/:id/like', async (req, res) => {
     return
   }
   const moment = moments.find((item) => item.id === req.params.id)
-  if (!moment || !moment.isArtist) {
+  if (!moment) {
     res.status(404).json({ error: errorCopy })
     return
   }

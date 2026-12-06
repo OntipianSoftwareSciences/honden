@@ -22,6 +22,8 @@ type Props = {
   threadName: string
   moments: HoneyMoment[]
   ownUsername: string
+  creating: boolean
+  onCreateChange: (open: boolean) => void
   onBack: () => void
   onCreate: (input: {
     description: string
@@ -152,12 +154,13 @@ export default function HoneyMoments({
   threadName,
   moments,
   ownUsername,
+  creating,
+  onCreateChange,
   onBack,
   onCreate,
   onDelete,
   onHeart,
 }: Props) {
-  const [creating, setCreating] = useState(false)
   const [description, setDescription] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [scheme, setScheme] = useState('unknown')
@@ -395,7 +398,7 @@ export default function HoneyMoments({
       setAudioFile(null)
       setAudioScheme('unknown')
       setShareKind('song')
-      setCreating(false)
+      onCreateChange(false)
       return
     }
 
@@ -417,7 +420,7 @@ export default function HoneyMoments({
     }
     setDescription('')
     setFile(null)
-    setCreating(false)
+    onCreateChange(false)
   }
 
   return (
@@ -437,7 +440,7 @@ export default function HoneyMoments({
         </div>
         <button
           type="button"
-          onClick={() => { setCreating((v) => !v); setError('') }}
+          onClick={() => { onCreateChange(!creating); setError('') }}
           className="min-h-11 shrink-0 rounded-xl bg-heart-pink px-4 text-sm font-bold text-white transition hover:bg-deep-rose"
         >
           {creating ? 'Close' : 'New Moment'}
@@ -783,9 +786,7 @@ export default function HoneyMoments({
                   className={heartButtonClass(moment)}
                 >
                   <span aria-hidden="true">♡</span>
-                  {moment.artist && (
-                    <span className="text-[16px] font-bold text-heart-pink">{moment.likeCount ?? 0}</span>
-                  )}
+                  <span className="text-[16px] font-bold text-heart-pink">{moment.likeCount ?? 0}</span>
                 </button>
               </article>
             ))}

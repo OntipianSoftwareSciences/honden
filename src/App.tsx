@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { exit, onBackButtonPress } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
 import { Lock, Phone, Video } from 'lucide-react'
 import CallScreens from './components/CallScreens'
@@ -16,6 +17,7 @@ import { useLayoutInfo } from './hooks/useLayoutInfo'
 import { parseDeepLink } from './deepLink'
 import { useTouchBounce } from './hooks/useTouchBounce'
 import { useInstallPrompt } from './hooks/useInstallPrompt'
+import { useScreenHistory, type Screen } from './hooks/useScreenHistory'
 import {
   backupPrivateKey,
   createIdentity,
@@ -281,8 +283,8 @@ async function toHoneyMoment(message: WireMoment, identity: Identity | null): Pr
     mediaDataUrl: decoded.mediaDataUrl,
     artist: decoded.artist,
     koFiUrl: sender === ownUsername ? OWN_KO_FI_URL : await fetchKoFiUrl(sender),
-    heartedByMe: decoded.artist ? message.likedByMe === true : false,
-    likeCount: decoded.artist ? message.likeCount ?? 0 : undefined,
+    heartedByMe: message.likedByMe === true,
+    likeCount: message.likeCount ?? 0,
   }
 }
 
@@ -583,8 +585,6 @@ function UserChip({
   )
 }
 
-type Screen = 'onboarding' | 'chats' | 'chat' | 'moments' | 'settings' | 'addUser' | 'invite'
-
 const inviteToken =
   typeof window !== 'undefined'
     ? /^\/join\/([^/]+)\/?$/.exec(window.location.pathname)?.[1]
@@ -592,10 +592,13 @@ const inviteToken =
 const deepLink = parseDeepLink(typeof window === 'undefined' ? '' : window.location.search)
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>(() => {
-    if (inviteToken) return 'invite'
-    return localStorage.getItem('honden.username') && getSignalToken() ? 'chats' : 'onboarding'
-  })
+  const initialScreen: Screen = inviteToken
+    ? 'invite'
+    : localStorage.getItem('honden.username') && getSignalToken()
+      ? 'chats'
+      : 'onboarding'
+  const { screen, momentForm, navigate, resetRoot, setMomentFormOpen, goBack } =
+    useScreenHistory(initialScreen)
   const { settings, update } = useSettings()
   useEffect(() => {
     applyTheme(settings.theme)
@@ -615,7 +618,8 @@ export default function App() {
   const [draft, setDraft] = useState('')
   const [hasNewMoment, setHasNewMoment] = useState(false)
   const [moments, setMoments] = useState<HoneyMoment[]>([])
-  const [, setHeartedMomentIds] = useState<Set<string>>(() => new Set())
+
+
   const [typingByThread, setTypingByThread] = useState<TypingMap>({})
   const [pickerOpen, setPickerOpen] = useState(false)
   const composerRef = useRef<HTMLInputElement>(null)
@@ -642,6 +646,10 @@ export default function App() {
   const [offline, setOffline] = useState(false)
   const [notice, setNotice] = useState('')
   const [callFeelingToast, setCallFeelingToast] = useState('')
+  const [callMinimized, setCallMinimized] = useState(false)
+  const [exitToast, setExitToast] = useState(false)
+  const exitArmedRef = useRef(false)
+  const exitTimerRef = useRef<number | undefined>(undefined)
   const callFeelingTimer = useRef<number | undefined>(undefined)
   const offlineTimer = useRef<number | undefined>(undefined)
   const authToken = getSignalToken()
@@ -657,6 +665,58 @@ export default function App() {
       `HonDen auth token loaded: ${authToken ? 'yes' : 'no'}, at ${new Date().toISOString()}`,
     )
   }, [authToken])
+
+  useEffect(() => {
+    if (call.state === 'idle') setCallMinimized(false)
+  }, [call.state])
+
+  useEffect(() => {
+    const closeModalOnBack = () => setModal(null)
+    window.addEventListener('popstate', closeModalOnBack)
+    return () => window.removeEventListener('popstate', closeModalOnBack)
+  }, [])
+
+  const backHandlerRef = useRef<() => void>(() => {})
+  backHandlerRef.current = () => {
+    if (modal) {
+      setModal(null)
+      return
+    }
+    if (call.state !== 'idle' && !callMinimized) {
+      setCallMinimized(true)
+      return
+    }
+    if (goBack()) return
+    if (exitArmedRef.current) {
+      void exit(0)
+      return
+    }
+    exitArmedRef.current = true
+    setExitToast(true)
+    if (exitTimerRef.current !== undefined) window.clearTimeout(exitTimerRef.current)
+    exitTimerRef.current = window.setTimeout(() => {
+      exitArmedRef.current = false
+      setExitToast(false)
+    }, 2000)
+  }
+
+  // Android button, hardware key, and gesture swipe-in-from-edge all arrive here.
+  useEffect(() => {
+    if (!isTauriRuntime()) return
+    let disposed = false
+    let unregister: (() => void) | undefined
+    void onBackButtonPress(() => backHandlerRef.current())
+      .then((listener) => {
+        if (disposed) void listener.unregister()
+        else unregister = () => void listener.unregister()
+      })
+      .catch(() => undefined)
+    return () => {
+      disposed = true
+      unregister?.()
+      if (exitTimerRef.current !== undefined) window.clearTimeout(exitTimerRef.current)
+    }
+  }, [])
 
   function scheduleOffline() {
     if (offlineTimer.current !== undefined) return
@@ -1020,9 +1080,6 @@ export default function App() {
           void toHoneyMoment(wire, identityRef.current).then((moment) => {
             if (!moment) return
             setMoments((current) => {
-              moment.heartedByMe = moment.artist
-                ? moment.heartedByMe
-                : current.some((item) => item.id === moment.id && item.heartedByMe)
               return [...current.filter((item) => item.id !== moment.id), moment].sort(
                 (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
               )
@@ -1350,7 +1407,7 @@ export default function App() {
     setNotice(loginNotice ?? '')
     localStorage.setItem('honden.username', name)
     setUser((current) => ({ ...current, id: name, username: name, displayName: 'You' }))
-    setScreen('chats')
+    resetRoot('chats')
   }
 
   function beginLongPress(id: string) {
@@ -1373,12 +1430,12 @@ export default function App() {
 
   function openThread(id: string) {
     setActiveThreadId(id)
-    setScreen('chat')
+    navigate('chat')
   }
 
   function openMoments() {
     setHasNewMoment(false)
-    setScreen('moments')
+    navigate('moments')
     void syncMoments()
   }
 
@@ -1542,26 +1599,9 @@ export default function App() {
     const target = moments.find((moment) => moment.id === id)
     if (!target) return
 
-    if (!target.artist) {
-      setHeartedMomentIds((current) => {
-        const next = new Set(current)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
-        return next
-      })
-      setMoments((current) => current.map((m) => m.id === id ? { ...m, heartedByMe: !m.heartedByMe } : m))
-      return
-    }
-
     const wasLiked = target.heartedByMe
     const previousCount = target.likeCount ?? 0
     const optimistic = optimisticLikeState(wasLiked, previousCount)
-    setHeartedMomentIds((current) => {
-      const next = new Set(current)
-      if (optimistic.heartedByMe) next.add(id)
-      else next.delete(id)
-      return next
-    })
     setMoments((current) => current.map((m) => m.id === id ? { ...m, ...optimistic } : m))
 
     try {
@@ -1607,13 +1647,13 @@ export default function App() {
     const username = normalizeUsername(name)
     if (await addByUsername(username)) {
       setActiveThreadId(username)
-      setScreen('chat')
+      navigate('chat')
     }
   }
 
   function acceptInvite() {
     void addByUsername(ownUsername, true)
-    setScreen('chats')
+    resetRoot('chats')
   }
 
   function newInvite() {
@@ -1764,7 +1804,7 @@ export default function App() {
     setIdentity(null)
     setNotice(message)
     setModal(null)
-    setScreen('onboarding')
+    resetRoot('onboarding')
   }
 
   async function blockContact(contactId: string) {
@@ -1787,7 +1827,7 @@ export default function App() {
       }
     }
     setThreads((current) => current.filter((thread) => thread.id !== contactId))
-    if (activeThreadId === contactId) setScreen('chats')
+    if (activeThreadId === contactId) goBack()
   }
 
   function blockGlobalSender(senderId: string) {
@@ -1841,14 +1881,14 @@ export default function App() {
       />
     )
   } else if (screen === 'addUser') {
-    screenView = <AddUser onAdd={addByUsername} onBack={() => setScreen('chats')} />
+    screenView = <AddUser onAdd={addByUsername} onBack={() => { goBack() }} />
   } else if (screen === 'settings') {
     screenView = (
       <Settings
         settings={settings}
         update={update}
         layout={layout}
-        onBack={() => setScreen('chats')}
+        onBack={() => { goBack() }}
         relayState={status.relayState}
         peerCount={status.peerCount}
         inviteLink={inviteUrl(invite)}
@@ -1865,7 +1905,9 @@ export default function App() {
         threadName={threadName}
         moments={moments.filter((m) => m.threadId === threadId)}
         ownUsername={ownUsername}
-        onBack={() => setScreen('chats')}
+        creating={momentForm}
+        onCreateChange={setMomentFormOpen}
+        onBack={() => { goBack() }}
         onCreate={createMoment}
         onDelete={deleteMoment}
         onHeart={heartMoment}
@@ -1908,10 +1950,10 @@ export default function App() {
             connectionDetail={connectionDetail}
             loading={chatsLoading}
             onRetry={retryConnection}
-            onOpenSettings={() => setScreen('settings')}
+            onOpenSettings={() => navigate('settings')}
             onOpenThread={openThread}
             onNewThread={newThread}
-            onAddUser={() => setScreen('addUser')}
+            onAddUser={() => navigate('addUser')}
             onOpenMoments={openMoments}
             hasNewMoment={hasNewMoment}
           />
@@ -1920,7 +1962,7 @@ export default function App() {
           <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-white px-4 py-3">
             <button
               type="button"
-              onClick={() => setScreen('chats')}
+              onClick={() => { goBack() }}
               aria-label="Back to chats"
               className="flex h-12 w-12 items-center justify-center rounded-xl text-warm-charcoal transition hover:bg-warm-cream md:h-11 md:w-11"
             >
@@ -2311,10 +2353,10 @@ export default function App() {
             connectionDetail={connectionDetail}
             loading={chatsLoading}
             onRetry={retryConnection}
-            onOpenSettings={() => setScreen('settings')}
+            onOpenSettings={() => navigate('settings')}
             onOpenThread={openThread}
             onNewThread={newThread}
-            onAddUser={() => setScreen('addUser')}
+            onAddUser={() => navigate('addUser')}
             headerUserButton={
               layout.width < 768 ? (
                 <UserAvatarButton
@@ -2353,6 +2395,23 @@ export default function App() {
         </div>
       )}
       {screenView}
+      {callMinimized && call.state !== 'idle' && (
+        <button
+          type="button"
+          onClick={() => setCallMinimized(false)}
+          className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] left-1/2 z-[58] -translate-x-1/2 rounded-full bg-heart-pink px-5 py-2 text-sm font-bold text-white shadow-soft"
+        >
+          Back to call
+        </button>
+      )}
+      {exitToast && (
+        <div
+          role="status"
+          className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 z-[61] -translate-x-1/2 rounded-full border border-heart-pink bg-warm-cream px-4 py-2 text-[13px] font-semibold text-warm-charcoal shadow-soft"
+        >
+          Press back again to exit
+        </div>
+      )}
       {modal === 'profile' && (
         <ProfileModal
           user={user}
@@ -2370,6 +2429,7 @@ export default function App() {
       )}
       <CallScreens
         snapshot={call}
+        minimized={callMinimized}
         onAcceptVoice={() => void callManager.acceptAs('voice')}
         onAcceptVideo={() => void callManager.acceptAs('video')}
         onReject={() => callManager.reject()}
