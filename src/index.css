@@ -3,6 +3,7 @@
 
 @theme inline {
   --color-heart-pink: var(--heart-pink);
+  --color-brand-accent: var(--brand-accent);
   --color-deep-rose: var(--deep-rose);
   --color-pink-ink: var(--pink-ink);
   --color-warm-cream: var(--warm-cream);
@@ -199,8 +200,8 @@
     width: 7px;
     height: 7px;
     border-radius: 9999px;
-    background-color: var(--heart-pink);
-    animation: typing-bounce 900ms ease-in-out infinite;
+      background-color: var(--brand-accent);
+      animation: typing-bounce 900ms ease-in-out infinite;
   }
 
   .typing-indicator span:nth-child(2) {
@@ -222,9 +223,9 @@
 
   .heart-particle {
     position: absolute;
-    color: var(--heart-pink);
-    opacity: 0;
-    animation: heart-float 2s ease-out forwards;
+      color: var(--brand-accent);
+      opacity: 0;
+      animation: heart-float 2s ease-out forwards;
   }
 
   .heart-particle:nth-child(1) {

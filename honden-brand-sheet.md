@@ -153,7 +153,7 @@ Use these exact values. Do not substitute close colors.
 
 ### Empty open chat
 **Body:** No messages yet. Say hello — they'll be glad to hear from you.
-**Hint under the input:** Only you and Alex can read this.
+**Hint under the input:** Only you and your contact can read this.
 
 ### New message / first message hint
 > This is the start of your conversation. Be kind — it matters.
@@ -172,8 +172,8 @@ Use these exact values. Do not substitute close colors.
 > Questions? We actually read our messages. [Contact us]
 
 ### Notifications
-- **Normal:** "You have a message from Alex"
-- **Never:** "URGENT! 3 UNREAD MESSAGES!" / "Alex is waiting!!" / any red panic badge copy.
+- **Normal:** "You have a message from someone you care about"
+- **Never:** "URGENT! 3 UNREAD MESSAGES!" / "They are waiting!!" / any red panic badge copy.
 
 ### Errors — kind, not technical
 - **Message didn't send:** "This message didn't send. Tap to try again."

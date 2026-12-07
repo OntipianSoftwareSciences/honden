@@ -21,6 +21,27 @@ type SecurityModalProps = {
   onSignOut: () => void
 }
 
+export type ProfileView = {
+  username: string
+  displayName: string
+  bio: string
+  avatarUrl: string | null
+  avatarColor: string
+}
+
+type ProfileCardProps = {
+  profile: ProfileView
+  onClose: () => void
+  onMessage: () => void
+}
+
+type AvatarBubbleProps = {
+  label: string
+  avatarUrl?: string | null
+  color?: string
+  className?: string
+}
+
 const avatarColors = [
   '#8B5CF6',
   '#22D3EE',
@@ -45,6 +66,105 @@ function initials(name: string) {
     .join('')
     .slice(0, 2)
     .toUpperCase()
+}
+
+export async function resizeProfileImage(file: File): Promise<string> {
+  const original = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('Could not read image'))
+    reader.readAsDataURL(file)
+  })
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const element = new Image()
+    element.onload = () => resolve(element)
+    element.onerror = () => reject(new Error('Could not open image'))
+    element.src = original
+  })
+  const scale = Math.min(1, 256 / image.width, 256 / image.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(image.width * scale))
+  canvas.height = Math.max(1, Math.round(image.height * scale))
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Could not resize image')
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const webp = canvas.toDataURL('image/webp', 0.82)
+  return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82)
+}
+
+export function AvatarBubble({
+  label,
+  avatarUrl,
+  color = '#FF6B9D',
+  className = 'h-14 w-14 text-lg',
+}: AvatarBubbleProps) {
+  if (avatarUrl) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={label}
+        className={`${className} shrink-0 rounded-full object-cover`}
+      />
+    )
+  }
+  return (
+    <span
+      aria-label={label}
+      className={`${className} flex shrink-0 items-center justify-center rounded-full font-bold text-warm-charcoal`}
+      style={{ backgroundColor: color }}
+    >
+      {initials(label || '?')}
+    </span>
+  )
+}
+
+export function ProfileCard({ profile, onClose, onMessage }: ProfileCardProps) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-warm-charcoal/40 p-4 backdrop-blur-sm">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profile-card-title"
+        className="w-full max-w-sm rounded-3xl border border-border bg-white p-6 shadow-soft"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-soft-grey">
+            Profile · view only
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close profile"
+            className="rounded-lg px-2 py-1 text-soft-grey transition hover:bg-warm-cream"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="mt-5 flex flex-col items-center text-center">
+          <AvatarBubble
+            label={profile.displayName || profile.username}
+            avatarUrl={profile.avatarUrl}
+            color={profile.avatarColor}
+            className="h-24 w-24 text-2xl"
+          />
+          <h2 id="profile-card-title" className="mt-4 text-xl font-bold text-warm-charcoal">
+            {profile.displayName || profile.username}
+          </h2>
+          <p className="text-sm text-soft-grey">@{profile.username}</p>
+          <p className="mt-4 text-sm leading-relaxed text-soft-grey">
+            {profile.bio || 'No bio set yet.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onMessage}
+          className="mt-6 w-full rounded-xl bg-heart-pink px-6 py-3 text-sm font-bold text-white transition hover:bg-deep-rose"
+        >
+          Message
+        </button>
+      </div>
+    </div>
+  )
 }
 
 export function ProfileModal({ user, onClose, onSave }: ProfileModalProps) {

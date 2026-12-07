@@ -25,6 +25,57 @@ export function samePublicJwk(
 }
 
 const curve = { name: 'ECDH', namedCurve: 'P-256' } as const
+const identityStorageKey = 'honden.identity.v1'
+
+type StorageLike = {
+  getItem: (key: string) => string | null
+  setItem: (key: string, value: string) => void
+  removeItem: (key: string) => void
+}
+
+function getStorage(): StorageLike | null {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function cleanUsername(value: string): string {
+  return value.trim().replace(/^@/, '').trim().toLowerCase()
+}
+
+function currentUsername(): string | null {
+  const store = getStorage()
+  if (!store) return null
+  const direct =
+    store.getItem('honden.username') ??
+    store.getItem('username') ??
+    store.getItem('honden.user')
+  if (direct) return cleanUsername(direct) || null
+  const stored = store.getItem('honden.auth') ?? store.getItem('auth')
+  if (!stored) return null
+  try {
+    const parsed = JSON.parse(stored) as {
+      username?: string
+      user?: { username?: string } | string
+    }
+    const user = parsed.user
+    const value = typeof user === 'string' ? user : user?.username ?? parsed.username
+    return value ? cleanUsername(value) || null : null
+  } catch {
+    return null
+  }
+}
+
+function identityKey(username?: string): string {
+  const scope = username ? cleanUsername(username) : currentUsername()
+  return scope ? `${identityStorageKey}.${scope}` : identityStorageKey
+}
+
+function publicJwkFromPrivate(jwk: JsonWebKey): JsonWebKey {
+  return { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }
+}
 
 function toBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -50,9 +101,37 @@ export function randomId(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export async function createIdentity(): Promise<Identity> {
+export async function createIdentity(username?: string): Promise<Identity> {
+  const store = getStorage()
+  const key = identityKey(username)
+  const saved = store?.getItem(key)
+  if (saved) {
+    try {
+      const privateJwk = JSON.parse(saved) as JsonWebKey
+      const privateKey = await crypto.subtle.importKey(
+        'jwk',
+        privateJwk,
+        curve,
+        true,
+        ['deriveBits'],
+      )
+      const publicKey = await crypto.subtle.importKey(
+        'jwk',
+        publicJwkFromPrivate(privateJwk),
+        curve,
+        true,
+        [],
+      )
+      const publicJwk = await crypto.subtle.exportKey('jwk', publicKey)
+      return { privateKey, publicKey, publicJwk }
+    } catch {
+      store?.removeItem(key)
+    }
+  }
   const pair = await crypto.subtle.generateKey(curve, true, ['deriveBits'])
   const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
+  const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey)
+  store?.setItem(key, JSON.stringify(privateJwk))
   return {
     privateKey: pair.privateKey,
     publicKey: pair.publicKey,

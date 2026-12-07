@@ -7,9 +7,12 @@ import type { RelayState } from '../transport/channel'
 import { apiUrl, isTauriRuntime } from '../api/client'
 import { OWN_KO_FI_URL } from '../net/artistShare'
 import Toggle from '../components/Toggle'
+<<<<<<< Updated upstream
 import HeartMark from '../components/HeartMark'
 import { pushSupported, setPushKind, type PushKind } from '../net/push'
 import { isAndroidPushRuntime } from '../net/androidNotifications'
+=======
+>>>>>>> Stashed changes
 
 type Props = {
   settings: Settings
@@ -170,11 +173,19 @@ export default function Settings({
   }
 
   return (
+<<<<<<< Updated upstream
     <main className="screen-fade app-safe-bottom h-[100dvh] w-full bg-warm-cream p-4">
       <div className="mx-auto grid h-full w-full max-w-2xl grid-rows-[auto_minmax(0,1fr)] rounded-3xl border border-border bg-white shadow-soft">
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-6 py-4">
           <span className="flex h-8 w-8 items-center justify-center rounded-2xl bg-soft-blush text-heart-pink">
             <HeartMark size={16} />
+=======
+    <main className="screen-fade min-h-screen bg-warm-cream p-4">
+      <div className="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col rounded-3xl border border-border bg-white shadow-soft">
+        <header className="flex items-center gap-3 border-b border-border px-6 py-4">
+          <span className="flex h-8 w-8 items-center justify-center rounded-2xl bg-soft-blush text-lg" aria-hidden="true">
+            🍯
+>>>>>>> Stashed changes
           </span>
           <h2 className="text-base font-bold">Settings</h2>
           <button
@@ -212,6 +223,7 @@ export default function Settings({
           </section>
 
           <section className="rounded-2xl border border-border bg-warm-cream p-6">
+<<<<<<< Updated upstream
             <h2 className="mb-2 text-sm font-bold text-pink-ink">
               Support us for more themes
             </h2>
@@ -315,6 +327,56 @@ export default function Settings({
               </p>
             </section>
           )}
+=======
+            <h2 className="mb-2 text-sm font-bold text-deep-rose">Theme</h2>
+            <div className="flex flex-wrap gap-2">
+              {(['pink', 'queen'] as const).map((theme) => (
+                <button
+                  key={theme}
+                  type="button"
+                  aria-pressed={settings.theme === theme}
+                  onClick={() => update('theme', theme)}
+                  className={`rounded-xl border px-4 py-2 text-sm font-bold transition ${
+                    settings.theme === theme
+                      ? 'border-heart-pink bg-soft-blush text-warm-charcoal'
+                      : 'border-border bg-white text-warm-charcoal hover:bg-soft-blush'
+                  }`}
+                >
+                  {theme === 'pink' ? 'HonDen Pink' : 'Queen Bee'}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 flex items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="font-bold">Dark mode</p>
+                <p className={noteText}>Works with either theme.</p>
+              </div>
+              <Toggle
+                label="Dark mode"
+                checked={settings.darkMode}
+                onChange={(next) => update('darkMode', next)}
+              />
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-border bg-warm-cream p-6">
+            <h2 className="mb-2 text-sm font-bold text-deep-rose">Global chat</h2>
+            <p className="mb-4 text-base">
+              #honey-den is open to everyone in HonDen. It is not private.
+            </p>
+            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="font-bold">Show global chat</p>
+                <p className={noteText}>Hide #honey-den from your chat list.</p>
+              </div>
+              <Toggle
+                label="Show global chat"
+                checked={settings.showGlobalChat}
+                onChange={(next) => update('showGlobalChat', next)}
+              />
+            </div>
+          </section>
+>>>>>>> Stashed changes
 
           <section className="rounded-2xl border border-border bg-warm-cream p-6">
             <h2 className="mb-2 text-sm font-bold text-deep-rose">Privacy</h2>

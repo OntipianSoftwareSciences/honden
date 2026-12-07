@@ -10,11 +10,11 @@ What is here
 
 Bugs, in order
 
-1. Call screen says Alex for everyone. src/components/CallScreens.tsx:49, 52, 101, 153. The call snapshot has no contact name (src/webrtc/callManager.ts:11-23), and App.tsx:738-740 starts a call without passing one. Related hardcoded text: aria-label "Call Alex" at src/App.tsx:916, fake contact at src/App.tsx:77, and "You have a message from Alex" at src/screens/Settings.tsx:253.
+1. Call screen showed a hardcoded contact name for everyone. src/components/CallScreens.tsx:49, 52, 101, 153. The call snapshot had no contact name (src/webrtc/callManager.ts:11-23), and App.tsx:738-740 started a call without passing one. Related hardcoded text was at src/App.tsx:916, src/App.tsx:77, and src/screens/Settings.tsx:253.
 
-2. Chat header says "Only you and Alex can read this." at src/App.tsx:905, for every thread. src/screens/Chat.tsx:71 and 147 use a name prop, but that component is not imported by the app.
+2. Chat header showed a hardcoded contact name for every thread at src/App.tsx:905. src/screens/Chat.tsx:71 and 147 use a name prop, but that component is not imported by the app.
 
-3. Error says "@thatname" literally. src/screens/Onboarding.tsx:16 is a fixed fallback, and server/index.ts:39 defines the same fixed text; it is returned by login at server/index.ts:425 and by user lookup at server/index.ts:494 and 499. The built server copy has it at server/index.js:19.
+3. Account errors used a literal placeholder username. src/screens/Onboarding.tsx:16 was a fixed fallback, and the server returned the same fixed text from login and user lookup.
 
 4. @mom's messages show "This message couldn't be read on this device." Any decrypt failure becomes that text at src/App.tsx:83 and 123-131. The public key is fetched by username at src/App.tsx:103 and uploaded at 202-217; the private key is stored or reused per username at 177-200; the server serves keys at server/index.ts:502-506. There is no key version check, so a changed, missing, or wrongly uploaded key makes older messages unreadable forever.
 

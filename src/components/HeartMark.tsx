@@ -6,7 +6,7 @@ type Props = {
 export default function HeartMark({ size = 20, className = '' }: Props) {
   return (
     <svg
-      className={`-rotate-[8deg] ${className}`}
+      className={`heart-mark -rotate-[8deg] ${className}`}
       width={size}
       height={size}
       viewBox="0 0 24 24"
