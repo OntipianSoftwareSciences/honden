@@ -1,4 +1,4 @@
-export type ConnectionStatus =
+﻿export type ConnectionStatus =
   | 'disconnected'
   | 'connecting'
   | 'waking'
@@ -100,11 +100,7 @@ export type ProfilePatch = {
   bio?: string
   status?: PresenceStatus
   avatarColor?: string
-<<<<<<< Updated upstream
   koFiUrl?: string | null
-=======
-  avatarUrl?: string | null
->>>>>>> Stashed changes
 }
 
 export type DeviceSession = {

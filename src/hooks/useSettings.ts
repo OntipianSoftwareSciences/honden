@@ -1,18 +1,10 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+﻿import { useEffect, useLayoutEffect, useState } from 'react'
 import { setSoundSettings } from '../sounds'
 
-<<<<<<< Updated upstream
 export type ThemeName = 'light' | 'dark' | 'ultra-dark' | 'queen-bee'
 
 export type Settings = {
   theme: ThemeName
-=======
-export type Theme = 'pink' | 'queen'
-
-export type Settings = {
-  theme: Theme
-  darkMode: boolean
->>>>>>> Stashed changes
   readReceipts: boolean
   gentleNotifications: boolean
   callNotifications: boolean
@@ -34,12 +26,7 @@ export type UpdateSetting = <K extends SettingKey>(
 const STORAGE_KEY = 'honden.settings'
 
 const defaults: Settings = {
-<<<<<<< Updated upstream
   theme: 'light',
-=======
-  theme: 'pink',
-  darkMode: false,
->>>>>>> Stashed changes
   readReceipts: false,
   gentleNotifications: true,
   callNotifications: false,
