@@ -8,3 +8,5 @@ server-dist
 .env
 google-services.json
 src-tauri/gen/android/
+honden-backup-*.sql
+honden-backup-*.sql
