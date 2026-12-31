@@ -5,6 +5,7 @@ export type ThemeName = 'light' | 'dark' | 'ultra-dark' | 'queen-bee'
 
 export type Settings = {
   theme: ThemeName
+  darkMode?: boolean
   readReceipts: boolean
   gentleNotifications: boolean
   callNotifications: boolean

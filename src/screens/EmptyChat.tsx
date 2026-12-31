@@ -1,6 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import ConnectionPill from '../components/ConnectionPill'
 import CuteLoader from '../components/CuteLoader'
+import HoneystringEgg, {
+  HONEY_TAP_COUNT,
+  HONEY_TAP_WINDOW_MS,
+} from '../components/HoneystringEgg'
 import type { ChatMessage, ConnectionDetail, ConnectionStatus } from '../types'
 import type { Thread } from '../store/messages'
 
@@ -46,8 +50,47 @@ export default function EmptyChat({
   const [groupMembers, setGroupMembers] = useState<string[]>([])
   const [groupError, setGroupError] = useState('')
   const [groupBusy, setGroupBusy] = useState(false)
+  const [honeyEggOpen, setHoneyEggOpen] = useState(false)
+  const logoTaps = useRef<number[]>([])
+  const logoTapTimer = useRef<number | null>(null)
 
   const dmThreads = threads.filter((t) => t.kind !== 'group' && t.username !== 'everyone')
+
+  useEffect(
+    () => () => {
+      if (logoTapTimer.current !== null) window.clearTimeout(logoTapTimer.current)
+    },
+    [],
+  )
+
+  function clearLogoTapTimer() {
+    if (logoTapTimer.current !== null) {
+      window.clearTimeout(logoTapTimer.current)
+      logoTapTimer.current = null
+    }
+  }
+
+  function handleHoneyLogoTap() {
+    if (!onOpenMoments) return
+    const now = Date.now()
+    const recent = logoTaps.current.filter((time) => now - time < HONEY_TAP_WINDOW_MS)
+    recent.push(now)
+    if (recent.length >= HONEY_TAP_COUNT) {
+      logoTaps.current = []
+      clearLogoTapTimer()
+      setHoneyEggOpen(true)
+      return
+    }
+    logoTaps.current = recent
+    if (logoTapTimer.current === null) {
+      logoTapTimer.current = window.setTimeout(() => {
+        logoTapTimer.current = null
+        const taps = logoTaps.current
+        logoTaps.current = []
+        if (taps.length === 1) onOpenMoments()
+      }, HONEY_TAP_WINDOW_MS)
+    }
+  }
 
   function start() {
     const value = name.trim()
@@ -83,7 +126,7 @@ export default function EmptyChat({
           {onOpenMoments ? (
             <button
               type="button"
-              onClick={onOpenMoments}
+              onClick={handleHoneyLogoTap}
               aria-label="Open Honey Moments"
               className={`honey-activation shrink-0 text-2xl${hasNewMoment ? ' honey-activation--new' : ''}`}
             >
@@ -287,6 +330,8 @@ export default function EmptyChat({
           </div>
         </div>
       )}
+
+      {honeyEggOpen && <HoneystringEgg onClose={() => setHoneyEggOpen(false)} />}
     </main>
   )
 }
